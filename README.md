@@ -90,7 +90,7 @@ dsh plugin --profile web add dsh-message-rewind
    ```json
    {
      "dependencies": {
-       "dsh-message-rewind": "^1.5.0"
+       "dsh-message-rewind": "^1.5.1"
      }
    }
    ```
