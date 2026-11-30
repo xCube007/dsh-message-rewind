@@ -189,21 +189,45 @@ export function apply(ctx) {
     return registry.list().find((workspace) => workspace.sessionIds.includes(sessionId));
   }
 
+  /**
+   * Move a source pin to the replacement branch. The registry pin set is keyed
+   * by session id, so a fork starts unpinned; `pinSession` prepends, which puts
+   * the replacement at the front of the pinned rows. Best effort on purpose: a
+   * rejected pin must never fail the rewind itself.
+   * @param sessionId - the cut source, still pinned at this point.
+   * @param childId - the replacement that receives the pin.
+   */
+  async function carryPin(sessionId, childId) {
+    const pinned = ctx.get('workspaceRegistry')?.pinnedSessionIds;
+    if (!Array.isArray(pinned) || !pinned.includes(sessionId)) return;
+    try {
+      await ctx.workspaceController.pinSession({ sessionId: childId });
+    } catch {
+      /* the branch is live and attached; an unexpected pin refusal leaves it unpinned */
+    }
+  }
+
   async function forkOrCreate(sessionId, boundary, meta) {
+    let childId;
     if (boundary !== undefined) {
       const forked = await ctx.sessionController.fork({ sessionId, atSeq: boundary });
-      return forked.sessionId;
+      childId = forked.sessionId;
+    } else {
+      // The first-message cut has no boundary to fork at, so it creates a fresh
+      // session. A bare `cwd` is not attached to any workspace, while the fork
+      // path is: reuse the source workspace so the conversation stays in its group.
+      const request = {};
+      const workspace = workspaceFor(sessionId);
+      if (workspace !== undefined) request.workspaceId = workspace.id;
+      else if (meta.cwd !== undefined) request.cwd = meta.cwd;
+      if (meta.agentPreset !== undefined) request.agentPreset = meta.agentPreset;
+      const created = await ctx.sessionController.create(request);
+      childId = created.sessionId;
     }
-    // The first-message cut has no boundary to fork at, so it creates a fresh
-    // session. A bare `cwd` is not attached to any workspace, while the fork
-    // path is: reuse the source workspace so the conversation stays in its group.
-    const request = {};
-    const workspace = workspaceFor(sessionId);
-    if (workspace !== undefined) request.workspaceId = workspace.id;
-    else if (meta.cwd !== undefined) request.cwd = meta.cwd;
-    if (meta.agentPreset !== undefined) request.agentPreset = meta.agentPreset;
-    const created = await ctx.sessionController.create(request);
-    return created.sessionId;
+    // Pin the replacement before the client can open it and before `purge`
+    // retires the source; the sidebar then shows it straight away.
+    await carryPin(sessionId, childId);
+    return childId;
   }
 
   async function inspect(sessionId, seq) {

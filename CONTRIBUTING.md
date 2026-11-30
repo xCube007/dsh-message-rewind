@@ -70,6 +70,7 @@ cordis.patch.yml    bundle patch
 - 小窗只在组件挂载时测一次位置：用 `ResizeObserver`、`scroll`（捕获）和 `resize` 跟随，不靠定时器；点窗外、按 Esc 关闭（`loading` 阶段允许取消；写入进行中按 Esc/点窗外不关闭）。`inspect`/`purge` 带 30s 超时；`execute` **不设超时**——Host 一旦开始回滚文件/建分支就无法撤回，客户端超时只会把已成功的写入误报成失败（过期的读响应按 token 丢弃，不会把已关闭的小窗重新拉起来）。
 - **重命名文件不做“假装成功”的写入**：记录器对 `git mv` 只按新路径记录，纯重命名在 `invert()` 里会被 `unsupported-diff` 拒绝（无 hunk 的两侧都存在）；改过内容的重命名仍无法恢复旧路径，README 里已写明。
 - **prompt 失败会清掉刚建的分支**（`execute` 的 catch 调 `purge(childId)`，尽力而为），避免侧边栏残留空会话；重发消息会把浏览器的 `clientTimeZone` 透传给 Host 的 prompt。
+- **置顶随新会话迁移**：`forkOrCreate` 拿到新 id 后、源会话被 purge 前，若源 id 在 `pinnedSessionIds` 里，用 `ctx.workspaceController.pinSession({ sessionId: childId })` 给新分支补图钉；该 API 会把 id prepend 到置顶最前，失败要吞掉（不能影响回滚）。手动排序位置存在客户端 localStorage（`dsh.workspace.view.v5`），Host 读不到，故不迁移，README 已注明。
 - **undo 失败保留 `file-restore-failed`**：catch 里抛带稳定 code 的 `userError`，客户端才会提示“部分文件需人工检查”，而不是退化成 `unknown` 的通用失败。
 
 ## 发布到 npm

@@ -185,6 +185,39 @@ await check('execute binds the replacement to the source workspace', async () =>
   assert.equal(promptCalls.at(-1).sessionId, 'session-child', 'the prompt goes to the branch, not the source');
 });
 
+// Pins are keyed by session id, so a new branch would start unpinned and the
+// conversation would silently lose its pin. The replacement must inherit it.
+await check('a pinned source carries its pin to the replacement', async () => {
+  const pinned = [];
+  const context = makeContext({
+    get: (name) => (name === 'workspaceRegistry'
+      ? { pinnedSessionIds: ['session-source'], list: () => [{ id: 'ws-1', sessionIds: ['session-source'] }] }
+      : undefined),
+    workspaceController: {
+      archiveSession: async () => {},
+      pinSession: async ({ sessionId }) => { pinned.push(sessionId); },
+    },
+  });
+  apply(context);
+  const { envelope } = await rpc(registrations.at(-1).handler, 'execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: false });
+  assert.equal(envelope.result.ok, true);
+  assert.deepEqual(pinned, ['session-child'], 'the replacement carries the source pin');
+});
+
+await check('an unpinned source leaves the replacement unpinned', async () => {
+  const pinned = [];
+  const context = makeContext({
+    workspaceController: {
+      archiveSession: async () => {},
+      pinSession: async ({ sessionId }) => { pinned.push(sessionId); },
+    },
+  });
+  apply(context);
+  const { envelope } = await rpc(registrations.at(-1).handler, 'execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: false });
+  assert.equal(envelope.result.ok, true);
+  assert.deepEqual(pinned, [], 'no pin is invented for an unpinned source');
+});
+
 // A file rollback is offered only while every recorded change can be read back
 // and reverted. The recorder truncates `files` at maxFiles while `total` keeps
 // the real count, and stores a file outside the session cwd as an absolute path

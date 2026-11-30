@@ -154,6 +154,8 @@ The recorder compares newline-terminated text, so a restored file that had no fi
 **Q: Does the sidebar get an extra conversation after a rollback?**
 No — there is always just one conversation, and its title normally carries over. The underlying session ID does change, though: DSH session logs are append-only and have no "delete a middle chunk" API, so the plugin forks a truncated branch, removes the original from the sidebar, and deletes its log directory directly; the normal path writes no archive entry. Repeated edits and rollbacks therefore do not pile up same-titled archive entries. If you referenced that session ID elsewhere, fetch it again. When the first message is rolled back, the replacement is a new conversation that has not been titled yet, so it may show the default title.
 
+The pin follows the replacement (it moves to the front of the pinned rows); the **manual sort position** is stored in the browser, which the plugin cannot read, so the row lands at the end of its group — drag it back manually.
+
 **Q: Can the original record be recovered?**
 Normally it is deleted outright and never reaches the archive. Only when the live session cannot be detached, or its log directory is still held open and cannot be removed, does the plugin fall back to archiving it; the log is not silently lost.
 
