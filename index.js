@@ -249,11 +249,25 @@ export function apply(ctx) {
           sessionId: childId,
           mode: 'queue',
           content,
+          ...(typeof request?.clientTimeZone === 'string' ? { clientTimeZone: request.clientTimeZone } : {}),
         }, new AbortController().signal);
       }
     } catch (error) {
-      if (undo) await undo().catch((undoError) => { error.message = `${text(error)}；${text(undoError)}`; });
-      throw error;
+      // The files may already be rolled back. Undo first, and keep the undo
+      // failure's stable code so the Client warns that files need manual
+      // checking instead of collapsing it into the generic `unknown` text.
+      let failure = error;
+      if (undo) {
+        try {
+          await undo();
+        } catch (undoError) {
+          failure = userError('file-restore-failed', `${text(error)}；${text(undoError)}`);
+        }
+      }
+      // A rejected prompt leaves a branch nobody asked for; retire it so the
+      // sidebar still holds one conversation. Best effort: the failure wins.
+      if (childId !== undefined) await purge(childId).catch(() => {});
+      throw failure;
     }
     return { sessionId: childId, restored, sourceSessionId: sessionId };
   }

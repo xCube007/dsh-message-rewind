@@ -49,6 +49,14 @@ export async function readFileState(path, display) {
  */
 export function invert(state, diff) {
   if (state.exists !== diff.after) throw userError('file-changed', `${diff.display} 在记录之后又被修改过，已停止回滚。`);
+  // A rename, a permission-only change, or a trailing-newline edit compares
+  // equal after the recorder terminates both sides: both files exist but the
+  // diff has no hunks. The recorder lists a rename only under its NEW path,
+  // so writing that path back can never restore the old one; refuse instead
+  // of reporting a silent success.
+  if (diff.before && diff.after && (diff.hunks?.length ?? 0) === 0) {
+    throw userError('unsupported-diff', `${diff.display} 没有可回滚的文本行，可能是重命名或权限变更。`);
+  }
   // A file this turn created has nothing to invert: the pre-turn state is absence.
   // Its current content is still compared, so a later edit is refused instead of
   // being deleted silently.

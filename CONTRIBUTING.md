@@ -18,9 +18,9 @@ git clone https://github.com/xCube007/dsh-message-rewind.git
 ```bash
 node manifest.test.js # 包元数据：engines.dsh、manifestVersion、客户端 bundle id 与包名一致
 node rewind.test.js   # 切点 / diff 逆向数学
-node files.test.js    # 文件回滚：新建、删除、修改、无结尾换行、BOM、冲突拒绝、跨轮回卷、undo
-node index.test.js    # Host 端：会话目录定位与越权路径拒绝（purge 的前置保护）
-node client.test.js   # 客户端：用 stub React 跑主交互（渲染按钮 → 编辑 → inspect → execute → purge → 错误本地化），并单独验证小窗的定位数学
+node files.test.js    # 文件回滚：新建、删除、修改、无结尾换行、BOM、冲突拒绝、无 hunk 拒绝、跨轮回卷、undo
+node index.test.js    # Host 端：路由/信封/错误码、purge 的目录定位与越权拒绝、失败分支清理、undo 失败错误码
+node client.test.js   # 客户端：用 stub React 跑主交互（渲染按钮 → 编辑 → inspect → execute → purge → 错误本地化），以及写入无超时、时区透传和小窗定位数学
 ```
 
 `npm test` 会依次跑这五个文件。
@@ -67,11 +67,14 @@ cordis.patch.yml    bundle patch
 - Host 侧的失败都带 `rewindCode`，客户端按 code 查 zh/en 字典，拿不到词条才回退到 Host 的原文。
 - UI 侧替换 `conversation.chat.node` 的 `user` 键渲染器（该 slot 的 `replaceRisk` 就是 `shadows-shipped-ui`）：气泡内容仍由官方 `conversation.chat.user.content` 工厂渲染，图标/剪切板兜底是插件自己的 `dmr-` 前缀实现，不再 require `@deepseek-ai/dsh-client-ui-primitives`（官方 practices 明确不要依赖 Client 包）。
 - 编辑/回滚不是居中弹窗，而是锚定在**点击的那个按钮下方**的小窗：`popover-geometry` 区域是纯函数（`placePopover`），下方放不下就翻到上方，左右和箭头都被夹在视口内；`client.test.js` 按 `#region` 标记把这段源码抠出来直接跑，所以改定位逻辑要保留那两行标记。
-- 小窗只在组件挂载时测一次位置：用 `ResizeObserver`、`scroll`（捕获）和 `resize` 跟随，不靠定时器；点窗外、按 Esc 关闭（`loading` 阶段允许取消；写入进行中按 Esc/点窗外不关闭）。`inspect`/`execute` 都带 30s 超时，过期的响应按 token 丢弃，不会把已关闭的小窗重新拉起来。
+- 小窗只在组件挂载时测一次位置：用 `ResizeObserver`、`scroll`（捕获）和 `resize` 跟随，不靠定时器；点窗外、按 Esc 关闭（`loading` 阶段允许取消；写入进行中按 Esc/点窗外不关闭）。`inspect`/`purge` 带 30s 超时；`execute` **不设超时**——Host 一旦开始回滚文件/建分支就无法撤回，客户端超时只会把已成功的写入误报成失败（过期的读响应按 token 丢弃，不会把已关闭的小窗重新拉起来）。
+- **重命名文件不做“假装成功”的写入**：记录器对 `git mv` 只按新路径记录，纯重命名在 `invert()` 里会被 `unsupported-diff` 拒绝（无 hunk 的两侧都存在）；改过内容的重命名仍无法恢复旧路径，README 里已写明。
+- **prompt 失败会清掉刚建的分支**（`execute` 的 catch 调 `purge(childId)`，尽力而为），避免侧边栏残留空会话；重发消息会把浏览器的 `clientTimeZone` 透传给 Host 的 prompt。
+- **undo 失败保留 `file-restore-failed`**：catch 里抛带稳定 code 的 `userError`，客户端才会提示“部分文件需人工检查”，而不是退化成 `unknown` 的通用失败。
 
 ## 发布到 npm
 
-npm 上当前是 `dsh-message-rewind@1.3.0`（2026-11-14 发布）。发布用 granular access token（Read and write + All packages + **Bypass 2FA**），token 存本机私有文件、不要进仓库；用临时 npmrc 传给 npm：
+npm 上当前是 `dsh-message-rewind@1.5.0`（2026-11-30 发布）。发布用 granular access token（Read and write + All packages + **Bypass 2FA**），token 存本机私有文件、不要进仓库；用临时 npmrc 传给 npm：
 
 ```powershell
 $token = (Get-Content '<本机 token 文件>' -Raw).Trim()

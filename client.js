@@ -438,13 +438,19 @@ window.__ModuleLoader__.load({
           const token = request.token;
           patchIf(token, { busy: true, error: null });
           try {
+            // A write that reached the Host must never be abandoned: the Host
+            // keeps rolling back files and forking regardless, so a client
+            // timeout would report failure for work that already happened.
+            // `inspect` is a read and keeps its bound; the dialog cannot be
+            // closed while this promise is pending (`writing()` guards close).
             const result = await remote('execute', {
               sessionId: request.sessionId,
               seq: request.seq,
               action: request.kind,
               text: request.text,
               rewindFiles,
-            }, signalFor(request));
+              clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            });
             if (current?.token !== token) return;
             if (!result || typeof result.sessionId !== 'string') throw new Error(t('failed'));
             publish(null);

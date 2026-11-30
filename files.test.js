@@ -127,6 +127,20 @@ await check('conflicting later edit is refused', async () => {
   );
 });
 
+// --- a hunk-less record is a rename, a chmod, or a newline-only edit --------
+// The recorder terminates both sides before diffing, so a pure `git mv` (and
+// a chmod-only change) lists the file with no hunks, under its NEW path only;
+// writing that path back can never restore the old one.
+const hunklessName = 'hunkless.txt';
+const hunklessDiff = textDiff(hunklessName, true, true, []);
+await check('a hunk-less modification is refused instead of rewritten', async () => {
+  await fsp.writeFile(abs(hunklessName), 'same\n', 'utf8');
+  await assert.rejects(
+    () => planRewind(readDiffFrom({ '15:0': hunklessDiff }), recordsFor([{ seq: 15, files: [{ path: hunklessName, display: hunklessName }] }])),
+    /没有可回滚的文本行/,
+  );
+});
+
 // --- several turns on one path unwind newest first -------------------------
 const chainedName = 'chained.txt';
 const chainedCreated = textDiff(chainedName, false, true, [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 1, lines: ['+abc'] }]);
@@ -166,6 +180,7 @@ await check('path outside the workspace is refused', async () => {
 assert.deepEqual(invert({ exists: false, text: null }, deletedDiff), { exists: true, text: deletedBefore });
 assert.deepEqual(invert({ exists: true, text: 'abc' }, createdDiff), { exists: false, text: null });
 assert.throws(() => invert({ exists: true, text: 'abc changed' }, createdDiff), /在记录之后又被修改过/);
+assert.throws(() => invert({ exists: true, text: 'same\n' }, textDiff('rename.txt', true, true, [])), /没有可回滚的文本行/);
 
 async function readExists(name) {
   try {

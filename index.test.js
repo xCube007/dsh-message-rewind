@@ -89,6 +89,7 @@ await fsp.rm(realRoot, { recursive: true, force: true, maxRetries: 5, retryDelay
 
 // --- route surface ---------------------------------------------------------
 const routeCalls = [];
+const promptCalls = [];
 const registrations = [];
 const makeContext = (overrides = {}) => ({
   effect: (factory) => factory(),
@@ -118,7 +119,7 @@ const makeContext = (overrides = {}) => ({
   sessionController: {
     fork: async () => ({ sessionId: 'session-child' }),
     create: async (request) => { routeCalls.push(['create', request]); return { sessionId: 'session-child' }; },
-    prompt: async () => ({ accepted: true }),
+    prompt: async (request) => { promptCalls.push(request); return { accepted: true }; },
   },
   ...overrides,
 });
@@ -176,10 +177,12 @@ await check('a bad envelope is refused with a code', async () => {
 
 await check('execute binds the replacement to the source workspace', async () => {
   const handler = registrations.at(-1).handler;
-  const { envelope } = await rpc(handler, 'execute', { sessionId: 'session-source', seq: 1, action: 'edit', text: 'edited', rewindFiles: false });
+  const { envelope } = await rpc(handler, 'execute', { sessionId: 'session-source', seq: 1, action: 'edit', text: 'edited', rewindFiles: false, clientTimeZone: 'Asia/Tokyo' });
   assert.equal(envelope.result.ok, true);
   assert.deepEqual(envelope.result.value, { sessionId: 'session-child', restored: 0, sourceSessionId: 'session-source' });
   assert.deepEqual(routeCalls.filter((call) => call[0] === 'create').at(-1)[1], { workspaceId: 'ws-1', agentPreset: 'preset-a' });
+  assert.equal(promptCalls.at(-1).clientTimeZone, 'Asia/Tokyo', 'the resent prompt keeps the browser time zone');
+  assert.equal(promptCalls.at(-1).sessionId, 'session-child', 'the prompt goes to the branch, not the source');
 });
 
 // A file rollback is offered only while every recorded change can be read back
@@ -291,6 +294,85 @@ await check('a deleted session is reported with a localizable code', async () =>
   const { envelope } = await rpc(registrations.at(-1).handler, 'inspect', { sessionId: 'session-source', seq: 1 });
   assert.equal(envelope.result.ok, false);
   assert.equal(envelope.result.error.details.rewindCode, 'missing-session');
+});
+
+// A rejected prompt leaves the forked branch with no turn. Retiring it keeps
+// the sidebar at one conversation; the original failure is still what the
+// Client reports (the cleanup is best effort).
+await check('a rejected edit retires the branch it created', async () => {
+  let live = { id: 'session-child' };
+  const detached = [];
+  const context = makeContext({
+    get: (name) => {
+      if (name === 'sessions') {
+        return {
+          get: (id) => (id === 'session-child' ? live : undefined),
+          flush: async () => {},
+          liveEntryFor: () => live,
+          detachEntered: () => { detached.push('session-child'); live = undefined; },
+        };
+      }
+      if (name === 'workspaceRegistry') return { list: () => [] };
+      return undefined;
+    },
+    sessionController: {
+      fork: async () => ({ sessionId: 'session-child' }),
+      create: async () => ({ sessionId: 'session-child' }),
+      prompt: async () => { throw new Error('prompt rejected'); },
+    },
+  });
+  apply(context);
+  const { envelope } = await rpc(registrations.at(-1).handler, 'execute', { sessionId: 'session-source', seq: 1, action: 'edit', text: 'edited', rewindFiles: false });
+  assert.equal(envelope.result.ok, false);
+  assert.match(envelope.result.error.message, /prompt rejected/);
+  assert.deepEqual(detached, ['session-child'], 'the rejected branch was retired');
+});
+
+// A failed undo must not collapse into the generic `unknown` code: the Client
+// has to warn that files need manual checking. The fake create sabotages the
+// target path while the fork fails, so restoring the pre-rewind content fails.
+await check('a failed undo keeps the file-restore-failed code', async () => {
+  const workspace = await fsp.mkdtemp(join(tmpdir(), 'dmr-undo-'));
+  const file = join(workspace, 'undo.txt');
+  await fsp.writeFile(file, 'after\n', 'utf8');
+  const summary = { turn: 1, cwd: workspace, files: [{ path: 'undo.txt', display: 'undo.txt' }], total: 1, added: 1, deleted: 1 };
+  const diff = {
+    kind: 'text', path: 'undo.txt', display: 'undo.txt', before: true, after: true, coarse: false,
+    hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['-before', '+after'] }],
+  };
+  const context = makeContext({
+    workspaceChanges: { summary: () => summary, diff: async () => diff },
+    sessionQuery: {
+      readSession: async () => ({
+        session: { id: 'session-source', cwd: workspace },
+        events: [
+          { seq: 0, type: 'turn/start', data: { turn: 1 } },
+          { seq: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] } },
+          { seq: 2, type: 'workspace/changes', data: { turn: 1 } },
+          { seq: 3, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+        ],
+      }),
+    },
+    sessionController: {
+      fork: async () => ({ sessionId: 'session-child' }),
+      create: async () => {
+        await fsp.rm(file, { force: true });
+        await fsp.mkdir(file);
+        throw new Error('fork failed');
+      },
+      prompt: async () => ({ accepted: true }),
+    },
+  });
+  apply(context);
+  try {
+    const { envelope } = await rpc(registrations.at(-1).handler, 'execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: true });
+    assert.equal(envelope.result.ok, false);
+    assert.equal(envelope.result.error.details.rewindCode, 'file-restore-failed');
+    assert.match(envelope.result.error.message, /fork failed/);
+    assert.match(envelope.result.error.message, /人工检查/);
+  } finally {
+    await fsp.rm(workspace, { recursive: true, force: true });
+  }
 });
 
 const makePurgeContext = (sessionId, calls, options = {}) => {

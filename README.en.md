@@ -88,7 +88,7 @@ If you prefer editing the profile yourself, the manual route is the same three s
    ```json
    {
      "dependencies": {
-       "dsh-message-rewind": "^1.4.0"
+       "dsh-message-rewind": "^1.5.0"
      }
    }
    ```
@@ -140,11 +140,14 @@ Lost or truncated snapshots, queued prompts, and non-Git workspaces are called o
 | --- | --- |
 | Binary file | Cannot be restored (only text diffs are recorded) |
 | A file exceeds the recorder's text size limit | No content was kept to compare, so it cannot be restored |
+| Renamed file | The recorder only keeps the new path, so the old path cannot be restored: a pure rename is refused, while a rename with edits only rolls back the new path's content |
 | Workspace is not a Git repository and the file was changed by a shell command | Not recorded, so it cannot be restored. Run `git init` in that directory to record everything. |
 | A turn changed more files than the record cap (500 by default) | The record is truncated, so the snapshot counts as incomplete and only messages can be rolled back |
 | Session restarted or released, so earlier snapshots expired | You are told the snapshot is unavailable or the record was truncated; messages-only rollback still works |
 | The file was changed again after being recorded (by you or another tool) | Rollback is **refused** rather than overwriting your later changes |
 | The conversation has no workspace | Messages-only rollback |
+
+The recorder compares newline-terminated text, so a restored file that had no final newline gains one.
 
 ## FAQ
 

@@ -73,6 +73,7 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText
 // recorded-file and lost-snapshot branches.
 let inspectResult = { files: [], incomplete: false, unfinished: false };
 const knownSessions = {};
+const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const ctx = {
   effect: (fn) => { fn(); return () => {}; },
   locale: {
@@ -81,8 +82,8 @@ const ctx = {
   },
   connection: {
     rpc: {
-      call: (channel, endpoint, payload) => {
-        calls.push(['rpc.call', channel, endpoint, payload]);
+      call: (channel, endpoint, payload, signal) => {
+        calls.push(['rpc.call', channel, endpoint, payload, signal]);
         const value = endpoint === 'execute'
           ? { sessionId: 'child-1', restored: 0, sourceSessionId: payload.sessionId }
           : endpoint === 'purge'
@@ -255,6 +256,9 @@ assert.deepEqual(footer().children.filter(Boolean).map((button) => button.childr
 footer().children.filter(Boolean).at(-1).props.onClick();
 await tick();
 assert.ok(!renderDialog(), 'a clean edit closes the popover after forking');
+const firstExecute = calls.find((call) => call[0] === 'rpc.call' && call[2] === 'execute');
+assert.equal(firstExecute[4], undefined, 'a write that reached the Host is never abandoned by a client timeout');
+assert.equal(firstExecute[3].clientTimeZone, timeZone, 'the resent prompt keeps the browser time zone');
 assert.deepEqual(calls.filter((call) => call[0] === 'openSession'), [['openSession', 'child-1']], 'the branch is opened');
 const openedAt = calls.findIndex((call) => call[0] === 'openSession');
 const refreshedAt = calls.findIndex((call) => call[0] === 'sessions.refresh');
@@ -294,7 +298,7 @@ scopeButtons.at(-1).props.onClick();
 await tick();
 assert.deepEqual(
   calls.filter((call) => call[0] === 'rpc.call' && call[2] === 'execute').at(-1)[3],
-  { sessionId: 'session-1', seq: 7, action: 'edit', text: 'hello', rewindFiles: true },
+  { sessionId: 'session-1', seq: 7, action: 'edit', text: 'hello', rewindFiles: true, clientTimeZone: timeZone },
   'the edited text is resent after the files roll back');
 assert.ok(!renderDialog(), 'the popover closes after rolling back and resending');
 await new Promise((resolve) => setTimeout(resolve, 400));
@@ -337,7 +341,7 @@ assert.equal(rollbackButtons.length, 2, 'cancel plus rollback');
 rollbackButtons.at(-1).props.onClick();
 await tick();
 const execute = calls.filter((call) => call[0] === 'rpc.call' && call[2] === 'execute').at(-1);
-assert.deepEqual(execute[3], { sessionId: 'session-1', seq: 7, action: 'delete', text: '', rewindFiles: false });
+assert.deepEqual(execute[3], { sessionId: 'session-1', seq: 7, action: 'delete', text: '', rewindFiles: false, clientTimeZone: timeZone });
 await tick();
 assert.deepEqual(calls.filter((call) => call[0] === 'openSession').at(-1), ['openSession', 'child-1']);
 
@@ -360,7 +364,7 @@ rollbackActions.at(-1).props.onClick();
 await tick();
 assert.deepEqual(
   calls.filter((call) => call[0] === 'rpc.call' && call[2] === 'execute').at(-1)[3],
-  { sessionId: 'session-1', seq: 7, action: 'delete', text: '', rewindFiles: true },
+  { sessionId: 'session-1', seq: 7, action: 'delete', text: '', rewindFiles: true, clientTimeZone: timeZone },
   'the chosen file scope reaches the Host');
 inspectResult = { files: [], incomplete: false, unfinished: false };
 
