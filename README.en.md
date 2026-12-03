@@ -89,7 +89,7 @@ If you prefer editing the profile yourself, the manual route is the same three s
    ```json
    {
      "dependencies": {
-       "dsh-message-rewind": "^1.5.1"
+       "dsh-message-rewind": "^1.6.0"
      }
    }
    ```
