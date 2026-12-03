@@ -107,7 +107,7 @@ window.__ModuleLoader__.load({
       .dmr-action:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
       .dmr-layer{position:fixed;inset:0;z-index:1000;pointer-events:none}
       .dmr-pop{position:fixed;z-index:1;box-sizing:border-box;visibility:hidden;pointer-events:auto;padding:14px 14px 12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);box-shadow:var(--dsw-elevation-prominent);font-size:13px;line-height:20px}
-      .dmr-pop-edit{width:min(420px,calc(100vw - 16px))}
+      .dmr-pop-edit{width:min(520px,calc(100vw - 16px))}
       .dmr-pop-delete{width:min(320px,calc(100vw - 16px))}
       .dmr-pop[data-ready]{visibility:visible}
       .dmr-pop[data-ready][data-side=bottom]{animation:dmr-drop .15s cubic-bezier(.2,.9,.3,1) both}
@@ -121,9 +121,9 @@ window.__ModuleLoader__.load({
       .dmr-head{margin:0 0 8px}
       .dmr-title{font-size:13px;font-weight:600;line-height:19px;margin:0;color:var(--dsw-alias-label-primary)}
       .dmr-note{font-size:12px;line-height:17px;margin:3px 0 0;color:var(--dsw-alias-label-tertiary)}
-      .dmr-body{max-height:min(62vh,460px);overflow:auto;overscroll-behavior:contain}
+      .dmr-body{max-height:min(72vh,calc(100vh - 150px),560px);overflow:auto;overscroll-behavior:contain}
       .dmr-body>:first-child{margin-top:0}
-      .dmr-text{display:block;box-sizing:border-box;width:100%;min-height:104px;max-height:220px;resize:vertical;margin:0;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);background:0 0;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;padding:8px 10px;transition:border-color .12s}
+      .dmr-text{display:block;box-sizing:border-box;width:100%;min-height:min(180px,32vh);max-height:min(52vh,480px);resize:vertical;margin:0;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);background:0 0;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;padding:8px 10px;transition:border-color .12s}
       .dmr-text:hover{border-color:var(--dsw-alias-border-l3)}
       .dmr-text:focus{outline:none;border-color:var(--dsw-alias-state-business-primary)}
       .dmr-files-block{margin:10px 0 0}
@@ -417,7 +417,7 @@ window.__ModuleLoader__.load({
         // Session-added frame that races this reply, so pull the Session list
         // (a refresh) until the row lands before navigating; otherwise
         // `openSession` throws and strands the user on the source conversation.
-        async function openCreated(sessionId) {
+        async function openCreated(sessionId, draftText) {
           const catalogued = () => {
             try {
               return ctx.sessions.list.getSnapshot().byId[sessionId] !== undefined;
@@ -430,6 +430,26 @@ window.__ModuleLoader__.load({
             await ctx.sessions.refresh().catch(() => {});
           }
           ctx.uiWorkspace.openSession(sessionId);
+          restoreDraft(sessionId, draftText);
+        }
+
+        /**
+         * A rollback removes the message itself, so put its text back into the
+         * replacement conversation's composer: the user can then edit and resend
+         * without retyping. The Conversation input hub exposes this draft seed
+         * (ui-workspace starts new sessions through it too); a failure must never
+         * undo the rollback that already happened.
+         */
+        function restoreDraft(sessionId, text) {
+          if (typeof text !== 'string' || text.trim() === '') return;
+          try {
+            const binding = ctx.sessions.binding?.(sessionId);
+            const conversation = ctx.get?.('conversation');
+            if (binding === undefined || conversation === undefined) return;
+            conversation.input?.requestDraftInitialization?.(binding, { prompt: text, whenDraftExists: 'replace' });
+          } catch (error) {
+            console.warn('[message-rewind] could not put the rolled-back message back into the composer:', error instanceof Error ? error.message : String(error));
+          }
         }
 
         async function execute(rewindFiles) {
@@ -447,7 +467,7 @@ window.__ModuleLoader__.load({
               sessionId: request.sessionId,
               seq: request.seq,
               action: request.kind,
-              text: request.text,
+              text: request.kind === 'edit' ? request.text : '',
               rewindFiles,
               clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
             });
@@ -457,7 +477,7 @@ window.__ModuleLoader__.load({
             // Navigate first so the source's client reference is released, then let
             // the host retire its log: the sidebar keeps exactly one conversation.
             try {
-              await openCreated(result.sessionId);
+              await openCreated(result.sessionId, request.kind === 'delete' ? request.text : undefined);
             } catch (error) {
               // The rollback happened; never retire the source the UI still shows.
               console.warn('[message-rewind] the new conversation could not be opened:', error instanceof Error ? error.message : String(error));
@@ -520,9 +540,9 @@ window.__ModuleLoader__.load({
           void inspectEdit(dialog);
         }
 
-        function openDelete(sessionId, seq, anchor) {
+        function openDelete(sessionId, seq, text, anchor) {
           if (writing()) return;
-          publish({ token: {}, instance: ++opens, kind: 'delete', sessionId, seq, text: '', anchor: anchor ?? null, phase: 'loading', busy: true, error: null, details: null, abort: new AbortController() });
+          publish({ token: {}, instance: ++opens, kind: 'delete', sessionId, seq, text, anchor: anchor ?? null, phase: 'loading', busy: true, error: null, details: null, abort: new AbortController() });
           void check();
         }
 
@@ -672,7 +692,7 @@ window.__ModuleLoader__.load({
             const anchor = event?.currentTarget ?? null;
             if (isOpenFor(kind, sessionId, data.seq)) { close(); return; }
             if (kind === 'edit') openEdit(sessionId, data.seq, parts.text, anchor);
-            else openDelete(sessionId, data.seq, anchor);
+            else openDelete(sessionId, data.seq, parts.text, anchor);
           };
           return h('div', { className: 'dmr-row' },
             renderFactorySlot('conversation.chat.user.content', { content, loadImage, facts, interactive: true }),

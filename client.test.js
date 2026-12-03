@@ -55,6 +55,16 @@ function queryAll(root, predicate, found = []) {
 const styleTags = [];
 const calls = [];
 const registrations = [];
+const draftCalls = [];
+const conversation = {
+  input: {
+    requestDraftInitialization: (binding, options) => {
+      calls.push(['draft', binding.sessionId, options]);
+      draftCalls.push([binding.sessionId, options]);
+      return 'applied';
+    },
+  },
+};
 globalThis.document = {
   head: { appendChild: (node) => styleTags.push(node) },
   createElement: (name) => makeElement(name),
@@ -76,6 +86,7 @@ const knownSessions = {};
 const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const ctx = {
   effect: (fn) => { fn(); return () => {}; },
+  get: (name) => name === 'conversation' ? conversation : undefined,
   locale: {
     register: (ns, locale, dict) => { calls.push(['locale.register', ns, locale, dict]); return () => {}; },
     bind: (ns) => (key) => `${ns}:${key}`,
@@ -102,6 +113,7 @@ const ctx = {
   },
   sessions: {
     list: { getSnapshot: () => ({ byId: knownSessions }) },
+    binding: (id) => knownSessions[id] === undefined ? undefined : { sessionId: id },
     refresh: () => { calls.push(['sessions.refresh']); knownSessions['child-1'] = { sessionId: 'child-1' }; return Promise.resolve(); },
   },
   slots: {
@@ -140,6 +152,9 @@ assert.equal(styleTags.length, 1, 'one stylesheet is inserted');
 const cssText = styleTags[0].textContent;
 assert.match(cssText, /\.dmr-seg\[data-scope=messages\][^{]*\{[^}]*--dsw-alias-state-business-primary/, 'messages-only is tinted with the calm blue');
 assert.match(cssText, /\.dmr-seg\[data-scope=files\][^{]*\{[^}]*--dsw-alias-state-error-primary/, 'file rollback is tinted with the error red');
+assert.match(cssText, /\.dmr-pop-edit\{width:min\(520px,calc\(100vw - 16px\)\)\}/, 'the edit popover has room for long messages');
+assert.match(cssText, /\.dmr-text\{[^}]*min-height:min\(180px,32vh\)/, 'the editor starts taller than the old 104px box');
+assert.match(cssText, /\.dmr-text\{[^}]*max-height:min\(52vh,480px\)/, 'and grows with the viewport instead of stopping at 220px');
 assert.deepEqual(calls.filter((call) => call[0] === 'locale.register').map((call) => call[2]), ['zh', 'en']);
 const nodeRegistration = registrations.find((entry) => entry.options.key === 'user' && entry.options.priority === -1);
 const overlayRegistration = registrations.find((entry) => entry.options.id === 'message-rewind.dialog');
@@ -256,6 +271,7 @@ assert.deepEqual(footer().children.filter(Boolean).map((button) => button.childr
 footer().children.filter(Boolean).at(-1).props.onClick();
 await tick();
 assert.ok(!renderDialog(), 'a clean edit closes the popover after forking');
+assert.equal(draftCalls.length, 0, 'an edit resend leaves the composer draft alone');
 const firstExecute = calls.find((call) => call[0] === 'rpc.call' && call[2] === 'execute');
 assert.equal(firstExecute[4], undefined, 'a write that reached the Host is never abandoned by a client timeout');
 assert.equal(firstExecute[3].clientTimeZone, timeZone, 'the resent prompt keeps the browser time zone');
@@ -344,6 +360,10 @@ const execute = calls.filter((call) => call[0] === 'rpc.call' && call[2] === 'ex
 assert.deepEqual(execute[3], { sessionId: 'session-1', seq: 7, action: 'delete', text: '', rewindFiles: false, clientTimeZone: timeZone });
 await tick();
 assert.deepEqual(calls.filter((call) => call[0] === 'openSession').at(-1), ['openSession', 'child-1']);
+const openedAt2 = calls.findLastIndex((call) => call[0] === 'openSession');
+assert.equal(calls[openedAt2 + 1][0], 'draft', 'the message text is seeded right after the replacement opens');
+assert.deepEqual(draftCalls.at(-1), ['child-1', { prompt: 'hello', whenDraftExists: 'replace' }],
+  'a rollback puts the removed message back into the composer draft');
 
 // --- rollback asks the same question, so it renders the same control --------
 inspectResult = { files: ['test.txt'], incomplete: false, unfinished: false };
