@@ -9,12 +9,12 @@ window.__ModuleLoader__.load({
     const zh = {
       edit: '编辑并重发', remove: '回滚这条消息及其后的对话', copy: '复制', copied: '已复制',
       'clock.md': '{m}月{d}日', 'clock.ymd': '{y}年{m}月{d}日',
-      cancel: '取消', loading: '正在检查文件改动…', save: '保存并重发', deleteConfirm: '回滚', scope: '回滚范围', body: '消息内容',
+      cancel: '取消', loading: '正在检查文件改动…', save: '保存并重发', deleteConfirm: '回滚', body: '消息内容',
       editTitle: '编辑消息', deleteTitle: '回滚这条消息？',
       editNote: '截断之后的对话，再按新内容重发。',
       deleteNote: '之后的对话会一起回滚，无法恢复。',
       filesCount: '已记录 {n} 处文件改动',
-      messagesOnly: '只回滚消息', withFiles: '连文件一起回滚',
+      restoreFiles: '还原文件更改',
       fileWarning: '文件会还原到这条消息之前。',
       incomplete: '文件改动快照不可用或改动记录不完整，只能回滚消息。',
       running: '当前有未结束的轮次，请先停止运行',
@@ -53,12 +53,12 @@ window.__ModuleLoader__.load({
     const en = {
       edit: 'Edit and resend', remove: 'Roll back this message and every following turn', copy: 'Copy', copied: 'Copied',
       'clock.md': '{m}/{d}', 'clock.ymd': '{y}-{m}-{d}',
-      cancel: 'Cancel', loading: 'Checking file changes…', save: 'Save and resend', deleteConfirm: 'Roll back', scope: 'Rollback scope', body: 'Message text',
+      cancel: 'Cancel', loading: 'Checking file changes…', save: 'Save and resend', deleteConfirm: 'Roll back', body: 'Message text',
       editTitle: 'Edit message', deleteTitle: 'Roll back this message?',
       editNote: 'Cuts off later turns, then resends.',
       deleteNote: 'Following turns are rolled back too, for good.',
       filesCount: '{n} file changes recorded',
-      messagesOnly: 'Messages only', withFiles: 'Messages + files',
+      restoreFiles: 'Restore file changes',
       fileWarning: 'Files are restored to their state before this message.',
       incomplete: 'File snapshots are unavailable or the change record is incomplete; messages only.',
       running: 'A turn is still running — stop it first',
@@ -135,20 +135,11 @@ window.__ModuleLoader__.load({
       .dmr-files-block[open] .dmr-chevron{transform:rotate(45deg)}
       .dmr-files{display:flex;flex-direction:column;gap:2px;max-height:112px;overflow:auto;margin:6px 0 0;padding:0 0 0 12px;list-style:none}
       .dmr-files li{font:11.5px/16px var(--ds-font-family-code,ui-monospace,monospace);color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere}
-      .dmr-scope{display:flex;gap:2px;margin:10px 0 0;padding:2px;background:var(--dsw-alias-interactive-bg-hover);border-radius:calc(var(--dsw-radius-sm) + 1px)}
-      .dmr-seg{flex:1 1 0;min-width:0;overflow:hidden;border:0;border-radius:var(--dsw-radius-xs);background:0 0;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:16px;padding:4px 6px;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;transition:background .12s,color .12s,box-shadow .12s}
-      .dmr-seg:hover{color:var(--dsw-alias-label-primary)}
-      /* The scope is colour-coded before it is read: a calm blue for messages
-         only, irreversible red for rolling the recorded files back. The picked
-         half turns solid; the other keeps a light wash of its colour. */
-      .dmr-seg[data-scope=messages]{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 8%,transparent);color:var(--dsw-alias-state-business-primary)}
-      .dmr-seg[data-scope=files]{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,transparent);color:var(--dsw-alias-state-error-primary)}
-      .dmr-seg[data-scope=messages]:hover{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 14%,transparent);color:var(--dsw-alias-state-business-primary)}
-      .dmr-seg[data-scope=files]:hover{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 14%,transparent);color:var(--dsw-alias-state-error-primary)}
-      .dmr-seg[aria-checked=true]{font-weight:500;color:var(--dsw-alias-label-primary-foreground);box-shadow:0 1px 2px rgba(0,0,0,.2)}
-      .dmr-seg[data-scope=messages][aria-checked=true]{background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-foreground)}
-      .dmr-seg[data-scope=files][aria-checked=true]{background:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-label-primary-foreground)}
-      .dmr-seg:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
+      .dmr-check{display:flex;align-items:center;gap:7px;width:fit-content;margin:10px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);cursor:pointer;user-select:none}
+      .dmr-check:hover{color:var(--dsw-alias-label-primary)}
+      /* Restoring files overwrites them, so the tick keeps the irreversible red. */
+      .dmr-check input{flex:0 0 auto;width:16px;height:16px;margin:0;accent-color:var(--dsw-alias-state-error-primary);cursor:pointer}
+      .dmr-check input:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
       .dmr-warning{margin:8px 0 0;font-size:12px;line-height:17px;color:var(--dsw-alias-state-warn-primary)}
       .dmr-error{margin:8px 0 0;font-size:12px;line-height:17px;color:var(--dsw-alias-state-error-primary);overflow-wrap:anywhere}
       .dmr-hint{display:flex;align-items:center;gap:6px;margin:8px 0 0;font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary)}
@@ -558,36 +549,26 @@ window.__ModuleLoader__.load({
           const details = dialog.details;
           const files = details?.files ?? [];
           const blocked = Boolean(details?.unfinished);
-          const selected = dialog.withFiles === true;
+          const selected = dialog.withFiles !== false;
           const canRollback = details !== null && files.length > 0 && !details.incomplete;
           const spinnerLine = h('p', { className: 'dmr-hint' }, h('span', { className: 'dmr-spinner', 'aria-hidden': 'true' }), t('loading'));
-          // Both dialogs ask the same question — how far the rewind reaches — so
-          // the scope control is built once. A lost snapshot leaves exactly one
-          // possible answer, so no choice is offered at all.
-          const scope = canRollback ? h('div', { className: 'dmr-scope', role: 'radiogroup', 'aria-label': t('scope') },
-            h('button', {
-              className: 'dmr-seg',
-              type: 'button',
-              role: 'radio',
-              'data-scope': 'messages',
-              'aria-checked': !selected,
-              onClick: () => patchIf(dialog.token, { withFiles: false }),
-            }, t('messagesOnly')),
-            h('button', {
-              className: 'dmr-seg',
-              type: 'button',
-              role: 'radio',
-              'data-scope': 'files',
-              'aria-checked': selected,
-              onClick: () => patchIf(dialog.token, { withFiles: true }),
-            }, t('withFiles'))) : null;
+          // Both dialogs ask the same question — do the recorded files come back
+          // too — so the tick is built once, on unless the user turns it off. A
+          // lost snapshot leaves no choice, so it is not offered at all.
+          const restore = canRollback ? h('label', { className: 'dmr-check' },
+            h('input', {
+              type: 'checkbox',
+              checked: selected,
+              onChange: (event) => patchIf(dialog.token, { withFiles: event.target.checked }),
+            }),
+            h('span', null, t('restoreFiles'))) : null;
           const fileSection = details !== null && (files.length > 0 || details.incomplete) ? h(React.Fragment, null,
             files.length > 0 && h('details', { className: 'dmr-files-block' },
               h('summary', { className: 'dmr-summary' },
                 h('span', { className: 'dmr-chevron', 'aria-hidden': 'true' }),
                 t('filesCount', { n: files.length })),
               h('ul', { className: 'dmr-files' }, files.map((file, index) => h('li', { key: `${index}:${file}`, title: file }, file)))),
-            scope,
+            restore,
             details.incomplete
               ? h('p', { className: 'dmr-warning', role: 'status' }, t('incomplete'))
               : selected ? h('p', { className: 'dmr-hint' }, t('fileWarning')) : null,

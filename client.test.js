@@ -150,8 +150,8 @@ globalThis.console.error = originalError;
 
 assert.equal(styleTags.length, 1, 'one stylesheet is inserted');
 const cssText = styleTags[0].textContent;
-assert.match(cssText, /\.dmr-seg\[data-scope=messages\][^{]*\{[^}]*--dsw-alias-state-business-primary/, 'messages-only is tinted with the calm blue');
-assert.match(cssText, /\.dmr-seg\[data-scope=files\][^{]*\{[^}]*--dsw-alias-state-error-primary/, 'file rollback is tinted with the error red');
+assert.match(cssText, /\.dmr-check input\{[^}]*accent-color:var\(--dsw-alias-state-error-primary\)/, 'the restore tick keeps the irreversible red');
+assert.ok(!cssText.includes('.dmr-seg'), 'the either/or switch is gone');
 assert.match(cssText, /\.dmr-pop-edit\{width:min\(520px,calc\(100vw - 16px\)\)\}/, 'the edit popover has room for long messages');
 assert.match(cssText, /\.dmr-text\{[^}]*min-height:min\(180px,32vh\)/, 'the editor starts taller than the old 104px box');
 assert.match(cssText, /\.dmr-text\{[^}]*max-height:min\(52vh,480px\)/, 'and grows with the viewport instead of stopping at 220px');
@@ -283,7 +283,7 @@ await new Promise((resolve) => setTimeout(resolve, 400));
 const purged = calls.filter((call) => call[0] === 'rpc.call' && call[2] === 'purge').at(-1);
 assert.deepEqual(purged[3], { sessionId: 'session-1' }, 'the untouched source is retired');
 
-// --- an edit that recorded file changes offers both rollback scopes ---------
+// --- an edit that recorded file changes offers the file-restore tick --------
 inspectResult = { files: ['test.txt', 'src/app.js'], incomplete: false, unfinished: false };
 clickAction(editButton, editAnchor);
 await tick();
@@ -295,20 +295,21 @@ assert.deepEqual(
   queryAll(disclosure, (element) => element.type === 'li').map((item) => item.children.join('')),
   ['test.txt', 'src/app.js'],
   'the recorded files are listed');
-const scope = queryAll(dialog, (element) => element.props?.role === 'radio');
-assert.equal(scope.length, 2, 'edit offers the shared scope control');
-assert.deepEqual(scope.map((option) => option.props['data-scope']), ['messages', 'files'], 'each scope carries its own colour role');
-assert.equal(scope[0].props['aria-checked'], true, 'messages-only is the default');
-assert.deepEqual(scope.map((option) => option.children.join('')), [
-  'message-rewind:messagesOnly',
-  'message-rewind:withFiles',
-], 'a compact either/or, not two radio lines');
-scope[1].props.onClick();
-dialog = treeOf();
-const scopeAfter = queryAll(dialog, (element) => element.props?.role === 'radio');
-assert.equal(scopeAfter[1].props['aria-checked'], true, 'the choice sticks');
+const restoreLabel = () => queryAll(treeOf(), (element) => element.props?.className === 'dmr-check').at(0);
+const restoreTick = () => queryAll(restoreLabel(), (element) => element.type === 'input').at(0);
+assert.equal(restoreLabel().children[1].children.join(''), 'message-rewind:restoreFiles', 'the tick carries the label');
+assert.equal(restoreTick().props.type, 'checkbox', 'one checkbox, not a two-way switch');
+assert.equal(restoreTick().props.checked, true, 'files are restored by default');
+assert.equal(queryAll(dialog, (element) => element.props?.role === 'radio').length, 0, 'the old either/or is gone');
 assert.equal(queryAll(dialog, (element) => element.props?.className === 'dmr-hint').at(0).children[0], 'message-rewind:fileWarning',
-  'the consequence is only spelled out once files are chosen');
+  'the consequence is spelled out while the tick is on');
+restoreTick().props.onChange({ target: { checked: false } });
+dialog = treeOf();
+assert.equal(restoreTick().props.checked, false, 'unticking sticks');
+assert.equal(queryAll(dialog, (element) => element.props?.className === 'dmr-hint').length, 0, 'and drops the restore hint');
+restoreTick().props.onChange({ target: { checked: true } });
+dialog = treeOf();
+assert.equal(restoreTick().props.checked, true, 'ticking it back sticks too');
 const scopeButtons = footer().children.filter(Boolean);
 scopeButtons.at(-1).props.onClick();
 await tick();
@@ -325,9 +326,9 @@ clickAction(editButton, editAnchor);
 await tick();
 dialog = treeOf();
 assert.equal(queryAll(dialog, (element) => element.props?.className === 'dmr-warning').at(0).children[0], 'message-rewind:incomplete');
-assert.equal(queryAll(dialog, (element) => element.props?.role === 'radio').length, 0, 'there is nothing to choose');
+assert.equal(queryAll(dialog, (element) => element.type === 'input').length, 0, 'there is nothing to tick');
 const staleButtons = footer().children.filter(Boolean);
-assert.equal(staleButtons.length, 2, 'cancel plus the messages-only action');
+assert.equal(staleButtons.length, 2, 'cancel plus the rollback action');
 staleButtons[0].props.onClick();
 assert.ok(!renderDialog(), 'cancel closes the stale-snapshot popover');
 inspectResult = { files: [], incomplete: false, unfinished: false };
@@ -365,27 +366,27 @@ assert.equal(calls[openedAt2 + 1][0], 'draft', 'the message text is seeded right
 assert.deepEqual(draftCalls.at(-1), ['child-1', { prompt: 'hello', whenDraftExists: 'replace' }],
   'a rollback puts the removed message back into the composer draft');
 
-// --- rollback asks the same question, so it renders the same control --------
+// --- rollback asks the same question, so it renders the same tick -----------
 inspectResult = { files: ['test.txt'], incomplete: false, unfinished: false };
 clickAction(rollbackButton, rollbackAnchor);
 await tick();
 dialog = treeOf();
-const rollbackScope = queryAll(dialog, (element) => element.props?.role === 'radio');
-assert.equal(rollbackScope.length, 2, 'rollback offers the same scope control');
-assert.equal(rollbackScope[0].props['aria-checked'], true, 'messages-only is the default');
-rollbackScope[1].props.onClick();
+const rollbackRestore = queryAll(dialog, (element) => element.props?.className === 'dmr-check').at(0);
+const rollbackTick = queryAll(rollbackRestore, (element) => element.type === 'input').at(0);
+assert.equal(rollbackTick.props.checked, true, 'rollback restores files by default too');
+rollbackTick.props.onChange({ target: { checked: false } });
 const rollbackActions = queryAll(treeOf(), (element) => element.props?.className === 'dmr-footer').at(-1).children.filter(Boolean);
 assert.deepEqual(rollbackActions.map((button) => button.children.join('')), [
   'message-rewind:cancel',
   'message-rewind:deleteConfirm',
-], 'the rollback action follows the chosen scope');
+], 'the rollback action is unchanged by the tick');
 assert.match(rollbackActions.at(-1).props.className, /dmr-primary/, 'rollback uses the primary action style');
 rollbackActions.at(-1).props.onClick();
 await tick();
 assert.deepEqual(
   calls.filter((call) => call[0] === 'rpc.call' && call[2] === 'execute').at(-1)[3],
-  { sessionId: 'session-1', seq: 7, action: 'delete', text: '', rewindFiles: true, clientTimeZone: timeZone },
-  'the chosen file scope reaches the Host');
+  { sessionId: 'session-1', seq: 7, action: 'delete', text: '', rewindFiles: false, clientTimeZone: timeZone },
+  'an unticked box keeps the files as they are');
 inspectResult = { files: [], incomplete: false, unfinished: false };
 
 // let the delayed purge settle before the failure-path test swaps the RPC stub
