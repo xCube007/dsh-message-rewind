@@ -5,8 +5,17 @@ import { randomUUID } from 'node:crypto';
 import { prepareCut, userError } from './rewind.js';
 import { planRewind, applyRewind } from './files.js';
 
+/**
+ * Transport: the Host serves the three RPC endpoints as exact `/api`
+ * Fetch routes instead of one custom prefix route. The `/api` carrier buffers
+ * the body itself (`requestBody: 'buffered'`), so the handler receives a real
+ * Fetch `Request` and never has to read a Node request stream. DSH 0.2.3
+ * changed how prefix routes receive requests, and a hand-read body arrives empty.
+ */
+const ROUTE_PREFIX = '/api/message-rewind';
+const ENDPOINTS = ['inspect', 'execute', 'purge'];
+/** Keep the old per-request budget even though the `/api` carrier allows more. */
 const MAX_BODY_BYTES = 1024 * 1024;
-const CHANNEL = '/message-rewind';
 const DIFF_TIMEOUT = 30_000;
 /** Matches the `$DSH_HOME` > `~/.dsh` resolution the harness itself uses, where a blank override counts as unset. */
 const SESSIONS_ROOT = join(process.env.DSH_HOME?.trim() ? process.env.DSH_HOME : join(homedir(), '.dsh'), 'sessions');
@@ -434,69 +443,53 @@ export function apply(ctx) {
   }
 
 
-  async function readBody(request) {
-    const chunks = [];
-    let total = 0;
-    for await (const chunk of request) {
-      total += chunk.length;
-      if (total > MAX_BODY_BYTES) throw userError('request-too-large', '请求体过大。');
-      chunks.push(chunk);
-    }
-    return Buffer.concat(chunks).toString('utf8');
-  }
-
-  function send(response, status, body) {
-    const json = JSON.stringify(body);
-    response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
-    response.end(json);
-  }
-
-  function registerRoute() {
-    // A reload replaces this plugin's fiber; drop the route the previous fiber
-    // could not dispose so reactivation stays idempotent.
-    const prefixes = ctx.webServer.prefixes;
-    if (prefixes instanceof Map && prefixes.get(CHANNEL) !== undefined) prefixes.delete(CHANNEL);
-    return ctx.webServer.register({
-      kind: 'prefix',
-      path: CHANNEL,
-      handler: routeHandler,
+  function json(body) {
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
     });
   }
 
-  async function routeHandler(request, response) {
-      const admission = ctx.connection.admit(request);
-      if ('rejection' in admission) {
-        response.writeHead(admission.rejection);
-        response.end(admission.rejection === 401 ? 'unauthorized' : 'forbidden');
-        return;
+  /**
+   * Serve one endpoint as a Fetch route. The `/api` carrier has already
+   * authenticated the caller and buffered the body, so the payload is read
+   * with `request.json()`; the failure shape stays the one the browser half
+   * translates (`{ ok: false, error: { message, details.rewindCode } }`).
+   * @param endpoint - one of `inspect`, `execute`, `purge`.
+   * @param request - Fetch request carrying the JSON payload.
+   * @returns the JSON reply the browser half expects.
+   */
+  async function serveEndpoint(endpoint, request) {
+    let payload;
+    try {
+      const raw = await request.text();
+      if (Buffer.byteLength(raw) > MAX_BODY_BYTES) {
+        return json({ ok: false, error: { code: 'message-rewind/failed', message: '请求体过大。', details: { rewindCode: 'request-too-large' } } });
       }
-      const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
-      const endpoint = pathname.startsWith(`${CHANNEL}/`) ? pathname.slice(CHANNEL.length + 1) : '';
-      if (request.method !== 'POST' || endpoint === '' || endpoint.includes('/')) {
-        send(response, 404, { error: 'not found' });
-        return;
-      }
-      let envelope;
-      try {
-        envelope = JSON.parse(await readBody(request));
-      } catch (error) {
-        send(response, 400, { error: text(error) });
-        return;
-      }
-      const rpcId = typeof envelope?.rpcId === 'string' ? envelope.rpcId : 'invalid-request';
-      const reply = (result) => send(response, 200, { type: 'server-response', rpcId, result });
-      if (envelope?.type !== 'client-request' || envelope.method !== endpoint) {
-        reply({ ok: false, error: { code: 'message-rewind/bad-request', message: '请求格式无效。', details: { rewindCode: 'bad-request' } } });
-        return;
-      }
-      try {
-        reply({ ok: true, value: await dispatch(endpoint, envelope.payload) });
-      } catch (error) {
-        const rewindCode = typeof error?.rewindCode === 'string' ? error.rewindCode : 'unknown';
-        reply({ ok: false, error: { code: 'message-rewind/failed', message: text(error), details: { rewindCode } } });
-      }
+      payload = raw === '' ? undefined : JSON.parse(raw);
+    } catch {
+      payload = undefined;
+    }
+    try {
+      return json({ ok: true, value: await dispatch(endpoint, payload) });
+    } catch (error) {
+      const rewindCode = typeof error?.rewindCode === 'string' ? error.rewindCode : 'unknown';
+      return json({ ok: false, error: { code: 'message-rewind/failed', message: text(error), details: { rewindCode } } });
+    }
   }
 
-  ctx.effect(registerRoute, 'message-rewind: rpc route');
+  function registerRoutes() {
+    const disposers = ENDPOINTS.map((endpoint) => ctx.connection.fetch.register({
+      path: `${ROUTE_PREFIX}/${endpoint}`,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: (request) => serveEndpoint(endpoint, request),
+    }));
+    return () => {
+      for (const dispose of disposers) dispose();
+    };
+  }
+
+  ctx.effect(registerRoutes, 'message-rewind: api fetch routes');
 }
 

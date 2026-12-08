@@ -83,6 +83,23 @@ Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText
 // recorded-file and lost-snapshot branches.
 let inspectResult = { files: [], incomplete: false, unfinished: false };
 const knownSessions = {};
+// The client posts to `/api/message-rewind/<endpoint>`; `hostCall` stands in
+// for the Host's Fetch route and the fake fetch wraps its reply like one.
+let hostCall = (endpoint, payload) => {
+  const value = endpoint === 'execute'
+    ? { sessionId: 'child-1', restored: 0, sourceSessionId: payload.sessionId }
+    : endpoint === 'purge'
+      ? { removed: true, archivedOnly: false }
+      : inspectResult;
+  return Promise.resolve({ ok: true, value });
+};
+globalThis.fetch = (url, init) => {
+  const endpoint = String(url).slice(String(url).lastIndexOf('/') + 1);
+  const payload = init?.body === undefined ? undefined : JSON.parse(init.body);
+  calls.push(['host.call', 'api', endpoint, payload, init?.signal]);
+  return Promise.resolve(hostCall(endpoint, payload, init?.signal)).then((result) =>
+    new Response(JSON.stringify(result), { status: 200, headers: { 'content-type': 'application/json' } }));
+};
 const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const ctx = {
   effect: (fn) => { fn(); return () => {}; },
@@ -91,19 +108,7 @@ const ctx = {
     register: (ns, locale, dict) => { calls.push(['locale.register', ns, locale, dict]); return () => {}; },
     bind: (ns) => (key) => `${ns}:${key}`,
   },
-  connection: {
-    rpc: {
-      call: (channel, endpoint, payload, signal) => {
-        calls.push(['rpc.call', channel, endpoint, payload, signal]);
-        const value = endpoint === 'execute'
-          ? { sessionId: 'child-1', restored: 0, sourceSessionId: payload.sessionId }
-          : endpoint === 'purge'
-            ? { removed: true, archivedOnly: false }
-            : inspectResult;
-        return Promise.resolve({ ok: true, value });
-      },
-    },
-  },
+  connection: {},
   uiWorkspace: {
     // 0.2.2 refuses a Session the Client catalog does not know.
     openSession: (id) => {
@@ -261,8 +266,8 @@ textarea().props.onChange({ target: { value: 'hello there' } });
 assert.equal(textarea().props.value, 'hello there', 'typing stays local until save');
 textarea().props.onChange({ target: { value: 'hello' } });
 await tick();
-assert.equal(calls.filter((call) => call[0] === 'rpc.call').at(0)[2], 'inspect', 'opening edit inspects file changes');
-assert.deepEqual(calls.filter((call) => call[0] === 'rpc.call').at(0)[3], { sessionId: 'session-1', seq: 7 });
+assert.equal(calls.filter((call) => call[0] === 'host.call').at(0)[2], 'inspect', 'opening edit inspects file changes');
+assert.deepEqual(calls.filter((call) => call[0] === 'host.call').at(0)[3], { sessionId: 'session-1', seq: 7 });
 const footer = () => queryAll(treeOf(), (element) => element.props?.className === 'dmr-footer').at(-1);
 assert.deepEqual(footer().children.filter(Boolean).map((button) => button.children.join('')), [
   'message-rewind:cancel',
@@ -272,7 +277,7 @@ footer().children.filter(Boolean).at(-1).props.onClick();
 await tick();
 assert.ok(!renderDialog(), 'a clean edit closes the popover after forking');
 assert.equal(draftCalls.length, 0, 'an edit resend leaves the composer draft alone');
-const firstExecute = calls.find((call) => call[0] === 'rpc.call' && call[2] === 'execute');
+const firstExecute = calls.find((call) => call[0] === 'host.call' && call[2] === 'execute');
 assert.equal(firstExecute[4], undefined, 'a write that reached the Host is never abandoned by a client timeout');
 assert.equal(firstExecute[3].clientTimeZone, timeZone, 'the resent prompt keeps the browser time zone');
 assert.deepEqual(calls.filter((call) => call[0] === 'openSession'), [['openSession', 'child-1']], 'the branch is opened');
@@ -280,7 +285,7 @@ const openedAt = calls.findIndex((call) => call[0] === 'openSession');
 const refreshedAt = calls.findIndex((call) => call[0] === 'sessions.refresh');
 assert.ok(refreshedAt !== -1 && refreshedAt < openedAt, 'the fresh child is pulled into the client catalog before it is opened');
 await new Promise((resolve) => setTimeout(resolve, 400));
-const purged = calls.filter((call) => call[0] === 'rpc.call' && call[2] === 'purge').at(-1);
+const purged = calls.filter((call) => call[0] === 'host.call' && call[2] === 'purge').at(-1);
 assert.deepEqual(purged[3], { sessionId: 'session-1' }, 'the untouched source is retired');
 
 // --- an edit that recorded file changes offers the file-restore tick --------
@@ -314,7 +319,7 @@ const scopeButtons = footer().children.filter(Boolean);
 scopeButtons.at(-1).props.onClick();
 await tick();
 assert.deepEqual(
-  calls.filter((call) => call[0] === 'rpc.call' && call[2] === 'execute').at(-1)[3],
+  calls.filter((call) => call[0] === 'host.call' && call[2] === 'execute').at(-1)[3],
   { sessionId: 'session-1', seq: 7, action: 'edit', text: 'hello', rewindFiles: true, clientTimeZone: timeZone },
   'the edited text is resent after the files roll back');
 assert.ok(!renderDialog(), 'the popover closes after rolling back and resending');
@@ -357,7 +362,7 @@ const rollbackButtons = rollbackFooter.children.filter(Boolean);
 assert.equal(rollbackButtons.length, 2, 'cancel plus rollback');
 rollbackButtons.at(-1).props.onClick();
 await tick();
-const execute = calls.filter((call) => call[0] === 'rpc.call' && call[2] === 'execute').at(-1);
+const execute = calls.filter((call) => call[0] === 'host.call' && call[2] === 'execute').at(-1);
 assert.deepEqual(execute[3], { sessionId: 'session-1', seq: 7, action: 'delete', text: '', rewindFiles: false, clientTimeZone: timeZone });
 await tick();
 assert.deepEqual(calls.filter((call) => call[0] === 'openSession').at(-1), ['openSession', 'child-1']);
@@ -384,7 +389,7 @@ assert.match(rollbackActions.at(-1).props.className, /dmr-primary/, 'rollback us
 rollbackActions.at(-1).props.onClick();
 await tick();
 assert.deepEqual(
-  calls.filter((call) => call[0] === 'rpc.call' && call[2] === 'execute').at(-1)[3],
+  calls.filter((call) => call[0] === 'host.call' && call[2] === 'execute').at(-1)[3],
   { sessionId: 'session-1', seq: 7, action: 'delete', text: '', rewindFiles: false, clientTimeZone: timeZone },
   'an unticked box keeps the files as they are');
 inspectResult = { files: [], incomplete: false, unfinished: false };
@@ -405,7 +410,7 @@ clickAction(editButton, editAnchor);
 assert.ok(!renderDialog(), 'and closes again');
 
 // --- host failure codes are localized --------------------------------------
-ctx.connection.rpc.call = () => Promise.resolve({
+hostCall = () => Promise.resolve({
   ok: false,
   error: { message: '请先停止当前运行', details: { rewindCode: 'open-turn' } },
 });
@@ -417,12 +422,9 @@ queryAll(treeOf(), (element) => element.props?.className === 'dmr-footer').at(0)
 assert.ok(!renderDialog(), 'cancel closes the failed popover');
 
 // --- a late response cannot resurrect a closed popover ----------------------
-ctx.connection.rpc.call = (channel, endpoint, payload) => {
-  calls.push(['rpc.call', channel, endpoint, payload]);
-  return new Promise((resolve) => {
-    globalThis.setTimeout(() => resolve({ ok: true, value: { files: [], incomplete: false, unfinished: false } }), 20);
-  });
-};
+hostCall = () => new Promise((resolve) => {
+  globalThis.setTimeout(() => resolve({ ok: true, value: { files: [], incomplete: false, unfinished: false } }), 20);
+});
 clickAction(rollbackButton, rollbackAnchor);
 const loadingDialog = treeOf();
 assert.ok(loadingDialog, 'rollback opens in the loading phase');
@@ -434,8 +436,7 @@ assert.ok(!renderDialog(), 'the late inspect response does not reopen the popove
 
 // --- a write in flight keeps its dialog --------------------------------------
 let finishExecute;
-ctx.connection.rpc.call = (channel, endpoint, payload) => {
-  calls.push(['rpc.call', channel, endpoint, payload]);
+hostCall = (endpoint, payload) => {
   if (endpoint === 'execute') {
     return new Promise((resolve) => {
       finishExecute = () => resolve({ ok: true, value: { sessionId: 'child-1', restored: 0, sourceSessionId: payload.sessionId } });
@@ -444,7 +445,7 @@ ctx.connection.rpc.call = (channel, endpoint, payload) => {
   if (endpoint === 'purge') return Promise.resolve({ ok: true, value: { removed: true, archivedOnly: false } });
   return Promise.resolve({ ok: true, value: { files: [], incomplete: false, unfinished: false } });
 };
-const executeCalls = () => calls.filter((call) => call[0] === 'rpc.call' && call[2] === 'execute').length;
+const executeCalls = () => calls.filter((call) => call[0] === 'host.call' && call[2] === 'execute').length;
 clickAction(editButton, editAnchor);
 await tick();
 assert.ok(renderDialog(), 'the edit dialog opens');
