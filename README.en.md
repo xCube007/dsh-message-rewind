@@ -35,7 +35,7 @@ Edit or roll back your own messages in [DeepSeek Harness](https://github.com/dee
 | Change a sent message | Click the pencil under your bubble, edit the text, then click **Save and resend**. Everything after that message is truncated and the conversation restarts from your edited text. |
 | Roll back an out-of-line message | Click the rollback icon (the undo arrow) and confirm. The conversation returns to before that message, and every following turn is discarded. |
 | Fix it before resending | A rollback puts that message's text back into the composer below, so you can edit and send it again without retyping. |
-| Restore files too | When rolling back or editing, if that turn recorded file changes and the record is complete, the popover lets you choose **messages only** or **messages and files**. |
+| Restore files too | When rolling back or editing, if that turn recorded file changes and the record is complete, the popover shows a **Restore file changes** checkbox, ticked by default; clear it to roll back the conversation only. |
 | Stay out of a running task | The action is refused while a turn is still running, so it never races the agent's writes. |
 
 Only your regular messages have these buttons; steering rows injected during a running turn do not offer edit/rollback. The **Copy** button is still there, in the same position.
@@ -46,17 +46,15 @@ Your own messages get **edit / rollback / copy** buttons under the bubble:
 
 <img src="https://raw.githubusercontent.com/xCube007/dsh-message-rewind/main/img/message-actions-v1.3.0.png" alt="Edit, rollback and copy buttons under a user message" width="760">
 
-The popover opens right under the button you clicked and points at it with a small arrow; click outside or press Esc to dismiss it. The editor reads the file changes recorded after that message as soon as it opens — collapsed into one **N file changes recorded** line unless you expand it — and a two-way switch decides whether files are restored too. When the record is incomplete the switch is not offered, so only a messages-only rollback is possible:
+The popover opens right under the button you clicked and points at it with a small arrow; click outside or press Esc to dismiss it. The editor reads the file changes recorded after that message as soon as it opens — collapsed into one **N file changes recorded** line unless you expand it. When the record is complete, a **Restore file changes** checkbox sits below the list, ticked by default; when it is incomplete the checkbox is not offered, so only a messages-only rollback is possible:
 
-| Edit popover | Rollback confirmation |
+| Edit popover: restore ticked by default | Rollback confirmation: the same tick |
 | :---: | :---: |
-| <img src="https://raw.githubusercontent.com/xCube007/dsh-message-rewind/main/img/edit-dialog-v1.3.0.png" alt="Edit popover: file changes collapse to one line, rollback scope is a two-way switch" width="360"> | <img src="https://raw.githubusercontent.com/xCube007/dsh-message-rewind/main/img/rollback-dialog-v1.3.0.png" alt="Rollback confirmation: a one-line confirm when no files changed" width="360"> |
+| <img src="https://raw.githubusercontent.com/xCube007/dsh-message-rewind/main/img/edit-dialog-v1.7.0.png" alt="Edit popover: file changes listed above a ticked Restore file changes checkbox" width="360"> | <img src="https://raw.githubusercontent.com/xCube007/dsh-message-rewind/main/img/rollback-dialog-v1.7.0.png" alt="Rollback confirmation with the same ticked Restore file changes checkbox" width="360"> |
 
-The rollback scope is colour-coded: blue for **messages only**, red for **messages + files**. The chosen option turns solid, while the other keeps a light wash of its colour:
+Clear the tick and the restore hint disappears with it, leaving a conversation-only rollback:
 
-| Messages only (blue, default) | Messages + files (red) |
-| :---: | :---: |
-| <img src="https://raw.githubusercontent.com/xCube007/dsh-message-rewind/main/img/rollback-scope-messages-v1.4.0.png" alt="Messages only: the blue solid button is selected" width="360"> | <img src="https://raw.githubusercontent.com/xCube007/dsh-message-rewind/main/img/rollback-scope-files-v1.4.0.png" alt="Messages + files: the red solid button is selected, with the restore hint below" width="360"> |
+<img src="https://raw.githubusercontent.com/xCube007/dsh-message-rewind/main/img/restore-files-unchecked-v1.7.0.png" alt="Restore file changes cleared: the hint is gone and only the conversation rolls back" width="360">
 
 The popover follows its button: it flips above when there is no room below, narrows to the screen width on small viewports, and keeps the same layering in the light theme:
 
@@ -89,7 +87,7 @@ If you prefer editing the profile yourself, the manual route is the same three s
    ```json
    {
      "dependencies": {
-       "dsh-message-rewind": "^1.6.0"
+       "dsh-message-rewind": "^1.7.0"
      }
    }
    ```
@@ -124,10 +122,10 @@ The DSH startup log lists `message-rewind` as active. Refresh the page and your 
 
 1. Click the pencil → a popover opens under the button; change the text and click **Save and resend**.
 2. Click the rollback icon (the undo arrow) → click **Roll back** to return to before that message; every following turn is discarded. The rolled-back message's text is put back into the composer below for editing and resending (text only; attachments do not return).
-3. The popover reads the file changes recorded after that message as soon as it opens and keeps them collapsed into one line; when files changed and their record is complete it also offers a two-way **Rollback scope**:
-   - **Messages only** (default) — leave files untouched;
-   - **Messages + files** — restore files to their content before that message;
-   - pick the scope, then click **Save and resend** or **Roll back**.
+3. The popover reads the file changes recorded after that message as soon as it opens and keeps them collapsed into one line; when files changed and their record is complete it also shows a **Restore file changes** checkbox, ticked by default:
+   - ticked (default) — restore files to their content before that message;
+   - cleared — leave files untouched and roll back the conversation only;
+   - then click **Save and resend** or **Roll back**.
 
 Lost or truncated snapshots, queued prompts, and non-Git workspaces are called out in one-line notes inside the popover.
 
