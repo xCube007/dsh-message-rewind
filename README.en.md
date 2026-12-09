@@ -66,7 +66,7 @@ When file changes were recorded, snapshot and Git-worktree limits are shown in t
 
 ## Install
 
-Requires DSH 0.2.2-rc.1 or newer (0.2.x) and Node.js ≥ 20; tested end to end on 0.2.2-rc.1 and 0.2.2-rc.3, and the self-checks pass on 0.2.3-alpha.2 with the `/api` Fetch-route transport. DSH validates `engines.dsh` at startup and refuses to load the plugin on an older host.
+Requires DSH 0.2.2-rc.1 or newer (0.2.x) and Node.js ≥ 20; tested end to end on 0.2.2-rc.1 and 0.2.2-rc.3, and the `/api` Fetch-route transport was re-checked against 0.2.2-rc.5 and 0.2.3-alpha.4. DSH validates `engines.dsh` at startup and refuses to load the plugin on an older host.
 
 ### From npm (recommended)
 
