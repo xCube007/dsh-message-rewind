@@ -4,9 +4,9 @@
  * `sessionDirectory` is the only place that maps a session id onto disk, so it
  * must never return a path outside the sessions root — a bad id previously
  * resolved to `$DSH_HOME` or a parent directory before `purge` recursively
- * removed it. The route check drives the registered handler with a stub context
- * so admission, envelope validation, error codes, and the purge guard stay
- * covered without a running Harness.
+ * removed it. The route check drives the registered `/api` Fetch routes with a
+ * stub context so body parsing, error codes, and the purge guard stay covered
+ * without a running Harness.
  */
 import assert from 'node:assert/strict';
 import { promises as fsp } from 'node:fs';
@@ -98,10 +98,11 @@ const makeContext = (overrides = {}) => ({
     : name === 'sessions'
       ? { get: () => undefined }
       : undefined),
-  webServer: {
-    register: (route) => { registrations.push(route); return () => {}; },
+  connection: {
+    fetch: {
+      register: (route) => { registrations.push(route); return () => {}; },
+    },
   },
-  connection: { admit: () => ({ peer: {} }) },
   workspaceController: {
     archiveSession: async ({ sessionId }) => { routeCalls.push(['archive', sessionId]); },
   },
@@ -124,60 +125,59 @@ const makeContext = (overrides = {}) => ({
   ...overrides,
 });
 
-const rpc = async (handler, endpoint, payload) => {
-  const body = JSON.stringify({ type: 'client-request', rpcId: 'rpc-1', method: endpoint, payload });
-  let status;
-  let bodyText;
-  const request = {
+// The Host registers one Fetch route per endpoint; the `/api` carrier hands
+// the handler a buffered Fetch Request, so the harness posts a real Request and
+// reads the JSON reply. `envelope.result` keeps the assertions below reading
+// like the former RPC envelope.
+const rpc = async (endpoint, payload) => {
+  const route = registrations.filter((candidate) => candidate.path === `/api/message-rewind/${endpoint}`).at(-1);
+  if (route === undefined) throw new Error(`no route registered for ${endpoint}`);
+  const request = new Request(`http://dsh/api/message-rewind/${endpoint}`, {
     method: 'POST',
-    url: `/message-rewind/${endpoint}`,
-    async *[Symbol.asyncIterator]() { yield Buffer.from(body); },
-  };
-  await handler(request, { writeHead: (code) => { status = code; }, end: (value) => { bodyText = value; } });
-  return { status, envelope: bodyText === undefined ? undefined : JSON.parse(bodyText) };
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const response = await route.fetch(request);
+  return { status: response.status, envelope: { result: await response.json() } };
 };
 
-await check('the route is registered as one prefix', async () => {
+await check('the endpoints are registered as buffered /api Fetch routes', async () => {
   apply(makeContext());
-  assert.equal(registrations.length, 1);
-  assert.equal(registrations[0].kind, 'prefix');
-  assert.equal(registrations[0].path, '/message-rewind');
-});
-
-await check('an unauthenticated request is rejected before the body is read', async () => {
-  apply(makeContext({ connection: { admit: () => ({ rejection: 401 }) } }));
-  const handler = registrations.at(-1).handler;
-  let status;
-  await handler({ method: 'POST', url: '/message-rewind/inspect', headers: {} }, { writeHead: (code) => { status = code; }, end: () => {} });
-  assert.equal(status, 401);
+  assert.deepEqual(registrations.map((route) => route.path).sort(), [
+    '/api/message-rewind/execute',
+    '/api/message-rewind/inspect',
+    '/api/message-rewind/purge',
+  ]);
+  for (const route of registrations) {
+    assert.equal(route.kind, undefined, 'a Fetch route is not a WebServer route');
+    assert.deepEqual(route.methods, ['POST']);
+    assert.equal(route.requestBody, 'buffered');
+    assert.equal(typeof route.fetch, 'function');
+  }
 });
 
 await check('a traversal id never reaches the filesystem', async () => {
   apply(makeContext());
-  const handler = registrations.at(-1).handler;
   for (const bad of ['..', '../../..', 'session-..', 'session-1/../..']) {
-    const { envelope } = await rpc(handler, 'purge', { sessionId: bad });
+    const { envelope } = await rpc('purge', { sessionId: bad });
     assert.equal(envelope.result.ok, false, `purge accepted ${JSON.stringify(bad)}`);
     assert.equal(envelope.result.error.details.rewindCode, 'invalid-session');
   }
   assert.equal(routeCalls.some((call) => call[0] === 'archive'), false, 'purge archived before validating');
 });
 
-await check('a bad envelope is refused with a code', async () => {
-  const handler = registrations.at(-1).handler;
-  const body = JSON.stringify({ type: 'wrong', rpcId: 'rpc-2', method: 'inspect', payload: {} });
-  let bodyText;
-  await handler({
-    method: 'POST',
-    url: '/message-rewind/inspect',
-    async *[Symbol.asyncIterator]() { yield Buffer.from(body); },
-  }, { writeHead: () => {}, end: (value) => { bodyText = value; } });
-  assert.equal(JSON.parse(bodyText).result.error.details.rewindCode, 'bad-request');
+await check('a malformed body is answered with a shaped code', async () => {
+  apply(makeContext());
+  const route = registrations.find((candidate) => candidate.path === '/api/message-rewind/purge');
+  const response = await route.fetch(new Request('http://dsh/api/message-rewind/purge', { method: 'POST', body: 'not json' }));
+  const envelope = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(envelope.ok, false);
+  assert.equal(envelope.error.details.rewindCode, 'invalid-session');
 });
 
 await check('execute binds the replacement to the source workspace', async () => {
-  const handler = registrations.at(-1).handler;
-  const { envelope } = await rpc(handler, 'execute', { sessionId: 'session-source', seq: 1, action: 'edit', text: 'edited', rewindFiles: false, clientTimeZone: 'Asia/Tokyo' });
+  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, action: 'edit', text: 'edited', rewindFiles: false, clientTimeZone: 'Asia/Tokyo' });
   assert.equal(envelope.result.ok, true);
   assert.deepEqual(envelope.result.value, { sessionId: 'session-child', restored: 0, sourceSessionId: 'session-source' });
   assert.deepEqual(routeCalls.filter((call) => call[0] === 'create').at(-1)[1], { workspaceId: 'ws-1', agentPreset: 'preset-a' });
@@ -199,7 +199,7 @@ await check('a pinned source carries its pin to the replacement', async () => {
     },
   });
   apply(context);
-  const { envelope } = await rpc(registrations.at(-1).handler, 'execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: false });
+  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: false });
   assert.equal(envelope.result.ok, true);
   assert.deepEqual(pinned, ['session-child'], 'the replacement carries the source pin');
 });
@@ -213,7 +213,7 @@ await check('an unpinned source leaves the replacement unpinned', async () => {
     },
   });
   apply(context);
-  const { envelope } = await rpc(registrations.at(-1).handler, 'execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: false });
+  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: false });
   assert.equal(envelope.result.ok, true);
   assert.deepEqual(pinned, [], 'no pin is invented for an unpinned source');
 });
@@ -242,11 +242,10 @@ const incompleteSummaries = [
 for (const [label, summary, files] of incompleteSummaries) {
   await check(`${label} is reported as incomplete`, async () => {
     apply(contextWithSummary(summary));
-    const handler = registrations.at(-1).handler;
-    const inspected = await rpc(handler, 'inspect', { sessionId: 'session-source', seq: 1 });
+    const inspected = await rpc('inspect', { sessionId: 'session-source', seq: 1 });
     assert.deepEqual(inspected.envelope.result.value.files, files);
     assert.equal(inspected.envelope.result.value.incomplete, true);
-    const refused = await rpc(handler, 'execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: true });
+    const refused = await rpc('execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: true });
     assert.equal(refused.envelope.result.ok, false);
     assert.equal(refused.envelope.result.error.details.rewindCode, 'incomplete-snapshot');
   });
@@ -276,7 +275,7 @@ await check("only a turn's last recorded summary is loaded", async () => {
     },
   });
   apply(context);
-  const { envelope } = await rpc(registrations.at(-1).handler, 'inspect', { sessionId: 'session-source', seq: 1 });
+  const { envelope } = await rpc('inspect', { sessionId: 'session-source', seq: 1 });
   assert.equal(envelope.result.ok, true);
   assert.deepEqual(summaries, [3]);
 });
@@ -293,7 +292,7 @@ await check('an oversized text comparison is reported as its own code', async ()
     },
   });
   apply(context);
-  const { envelope } = await rpc(registrations.at(-1).handler, 'execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: true });
+  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: true });
   assert.equal(envelope.result.ok, false);
   assert.equal(envelope.result.error.details.rewindCode, 'oversized-file');
 });
@@ -311,7 +310,7 @@ await check('an open turn is refused with a localizable code', async () => {
     },
   });
   apply(context);
-  const { envelope } = await rpc(registrations.at(-1).handler, 'execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: false });
+  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: false });
   assert.equal(envelope.result.error.details.rewindCode, 'open-turn');
 });
 
@@ -324,7 +323,7 @@ await check('a deleted session is reported with a localizable code', async () =>
     },
   });
   apply(context);
-  const { envelope } = await rpc(registrations.at(-1).handler, 'inspect', { sessionId: 'session-source', seq: 1 });
+  const { envelope } = await rpc('inspect', { sessionId: 'session-source', seq: 1 });
   assert.equal(envelope.result.ok, false);
   assert.equal(envelope.result.error.details.rewindCode, 'missing-session');
 });
@@ -355,7 +354,7 @@ await check('a rejected edit retires the branch it created', async () => {
     },
   });
   apply(context);
-  const { envelope } = await rpc(registrations.at(-1).handler, 'execute', { sessionId: 'session-source', seq: 1, action: 'edit', text: 'edited', rewindFiles: false });
+  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, action: 'edit', text: 'edited', rewindFiles: false });
   assert.equal(envelope.result.ok, false);
   assert.match(envelope.result.error.message, /prompt rejected/);
   assert.deepEqual(detached, ['session-child'], 'the rejected branch was retired');
@@ -398,7 +397,7 @@ await check('a failed undo keeps the file-restore-failed code', async () => {
   });
   apply(context);
   try {
-    const { envelope } = await rpc(registrations.at(-1).handler, 'execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: true });
+    const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: true });
     assert.equal(envelope.result.ok, false);
     assert.equal(envelope.result.error.details.rewindCode, 'file-restore-failed');
     assert.match(envelope.result.error.message, /fork failed/);
@@ -459,7 +458,7 @@ await check('purge deletes a live source session directly, without archiving', a
   const directory = await makeSessionDir(sessionId);
   const calls = [];
   apply(makePurgeContext(sessionId, calls));
-  const { envelope } = await rpc(registrations.at(-1).handler, 'purge', { sessionId });
+  const { envelope } = await rpc('purge', { sessionId });
   assert.equal(envelope.result.ok, true);
   assert.equal(envelope.result.value.removed, true);
   assert.equal(await fsp.stat(directory).catch(() => undefined), undefined);
@@ -476,7 +475,7 @@ await check('purge keeps the log and archives when a live session cannot be deta
   const directory = await makeSessionDir(sessionId);
   const calls = [];
   apply(makePurgeContext(sessionId, calls, { failDetach: true }));
-  const { envelope } = await rpc(registrations.at(-1).handler, 'purge', { sessionId });
+  const { envelope } = await rpc('purge', { sessionId });
   assert.equal(envelope.result.value.removed, false);
   assert.equal(envelope.result.value.archivedOnly, true);
   assert.ok(calls.includes('archive'), 'the undetachable session was archived instead');
@@ -488,7 +487,7 @@ await check('purge removes a cold session row and its archived flag', async () =
   const directory = await makeSessionDir(sessionId);
   const calls = [];
   apply(makePurgeContext(sessionId, calls, { live: false, archived: true }));
-  const { envelope } = await rpc(registrations.at(-1).handler, 'purge', { sessionId });
+  const { envelope } = await rpc('purge', { sessionId });
   assert.equal(envelope.result.value.removed, true);
   assert.equal(await fsp.stat(directory).catch(() => undefined), undefined);
   assert.ok(calls.some((call) => call[0] === 'emit' && call[1] === 'api-session/removed'), 'the client row was removed');
@@ -497,7 +496,7 @@ await check('purge removes a cold session row and its archived flag', async () =
 
 await check('purge reports a missing log directory honestly', async () => {
   apply(makeContext());
-  const { envelope } = await rpc(registrations.at(-1).handler, 'purge', { sessionId: 'session-11111111-2222-3333-4444-555555555555' });
+  const { envelope } = await rpc('purge', { sessionId: 'session-11111111-2222-3333-4444-555555555555' });
   assert.equal(envelope.result.value.removed, false);
   assert.equal(envelope.result.value.archivedOnly, false);
   assert.equal(routeCalls.some((call) => call[0] === 'archive'), false, 'a missing log was not archived');

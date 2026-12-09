@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'message-rewind';
-    const CHANNEL = '/message-rewind';
+    const ROUTE_PREFIX = '/api/message-rewind/';
 
     const zh = {
       edit: '编辑并重发', remove: '回滚这条消息及其后的对话', copy: '复制', copied: '已复制',
@@ -364,17 +364,30 @@ window.__ModuleLoader__.load({
         };
 
         const REQUEST_TIMEOUT = 30_000;
-        const remote = (endpoint, payload, signal) => ctx.connection.rpc.call(CHANNEL, endpoint, payload, signal).then((result) => {
+        // The Host registers these as exact `/api` Fetch routes, which the
+        // `/api` carrier buffers and authenticates; a plain same-origin POST
+        // therefore needs no RPC envelope and no custom body handling.
+        const remote = async (endpoint, payload, signal) => {
+          const url = `${ROUTE_PREFIX}${endpoint}`;
+          const response = await fetch(url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+            credentials: 'same-origin',
+            ...(signal === undefined ? {} : { signal }),
+          });
+          if (!response.ok) throw new Error(`transport failure for ${url}: HTTP ${response.status}`);
+          const result = await response.json();
           if (!result || result.ok !== true) {
             const error = new Error(result?.error?.message ?? t('failed'));
             if (typeof result?.error?.details?.rewindCode === 'string') error.rewindCode = result.error.details.rewindCode;
             throw error;
           }
           return result.value;
-        });
+        };
 
         // A dialog's own AbortController cancels its read; the timeout bounds a
-        // hung Host. Both are passed to the official RPC call.
+        // hung Host. Both are passed to the fetch.
         const signalFor = (request) => {
           const timeout = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(REQUEST_TIMEOUT) : undefined;
           const abort = request?.abort?.signal;
