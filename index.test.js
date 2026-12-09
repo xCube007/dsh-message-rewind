@@ -176,6 +176,32 @@ await check('a malformed body is answered with a shaped code', async () => {
   assert.equal(envelope.error.details.rewindCode, 'invalid-session');
 });
 
+// The `/api` carrier buffers up to its own (much larger) limit, so the plugin
+// keeps its 1 MiB budget: declared length first, actual bytes after reading.
+await check('an oversized payload is refused by its declared length', async () => {
+  apply(makeContext());
+  const route = registrations.find((candidate) => candidate.path === '/api/message-rewind/inspect');
+  const response = await route.fetch(new Request('http://dsh/api/message-rewind/inspect', {
+    method: 'POST',
+    headers: { 'content-length': String(2 * 1024 * 1024) },
+  }));
+  const envelope = await response.json();
+  assert.equal(envelope.ok, false);
+  assert.equal(envelope.error.details.rewindCode, 'request-too-large');
+});
+
+await check('an oversized body without a declared length is still refused', async () => {
+  apply(makeContext());
+  const route = registrations.find((candidate) => candidate.path === '/api/message-rewind/inspect');
+  const response = await route.fetch(new Request('http://dsh/api/message-rewind/inspect', {
+    method: 'POST',
+    body: 'x'.repeat(1024 * 1024 + 1),
+  }));
+  const envelope = await response.json();
+  assert.equal(envelope.ok, false);
+  assert.equal(envelope.error.details.rewindCode, 'request-too-large');
+});
+
 await check('execute binds the replacement to the source workspace', async () => {
   const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, action: 'edit', text: 'edited', rewindFiles: false, clientTimeZone: 'Asia/Tokyo' });
   assert.equal(envelope.result.ok, true);

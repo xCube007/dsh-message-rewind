@@ -6,11 +6,10 @@ import { prepareCut, userError } from './rewind.js';
 import { planRewind, applyRewind } from './files.js';
 
 /**
- * Transport: the Host serves the three RPC endpoints as exact `/api`
- * Fetch routes instead of one custom prefix route. The `/api` carrier buffers
- * the body itself (`requestBody: 'buffered'`), so the handler receives a real
- * Fetch `Request` and never has to read a Node request stream. DSH 0.2.3
- * changed how prefix routes receive requests, and a hand-read body arrives empty.
+ * Transport: the Host serves the three RPC endpoints as exact `/api` Fetch
+ * routes instead of one custom prefix route. The `/api` carrier authenticates
+ * the caller and buffers the body (`requestBody: 'buffered'`), so the handler
+ * receives a real Fetch `Request` and never reads a Node request stream itself.
  */
 const ROUTE_PREFIX = '/api/message-rewind';
 const ENDPOINTS = ['inspect', 'execute', 'purge'];
@@ -450,22 +449,29 @@ export function apply(ctx) {
     });
   }
 
+  function tooLarge() {
+    return json({ ok: false, error: { code: 'message-rewind/failed', message: '请求体过大。', details: { rewindCode: 'request-too-large' } } });
+  }
+
   /**
    * Serve one endpoint as a Fetch route. The `/api` carrier has already
-   * authenticated the caller and buffered the body, so the payload is read
-   * with `request.json()`; the failure shape stays the one the browser half
-   * translates (`{ ok: false, error: { message, details.rewindCode } }`).
+   * authenticated the caller and buffered the body, so this only parses it;
+   * the failure shape stays the one the browser half translates
+   * (`{ ok: false, error: { message, details.rewindCode } }`).
    * @param endpoint - one of `inspect`, `execute`, `purge`.
    * @param request - Fetch request carrying the JSON payload.
    * @returns the JSON reply the browser half expects.
    */
   async function serveEndpoint(endpoint, request) {
+    // The carrier buffers up to its own limit (hundreds of MiB by default), so
+    // refuse an oversized payload from its declared length before turning the
+    // whole body into one utf8 string.
+    const declared = Number(request.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return tooLarge();
     let payload;
     try {
       const raw = await request.text();
-      if (Buffer.byteLength(raw) > MAX_BODY_BYTES) {
-        return json({ ok: false, error: { code: 'message-rewind/failed', message: '请求体过大。', details: { rewindCode: 'request-too-large' } } });
-      }
+      if (Buffer.byteLength(raw) > MAX_BODY_BYTES) return tooLarge();
       payload = raw === '' ? undefined : JSON.parse(raw);
     } catch {
       payload = undefined;
@@ -479,6 +485,9 @@ export function apply(ctx) {
   }
 
   function registerRoutes() {
+    // Registrations belong to this plugin's fiber: unloading the plugin removes
+    // them (verified on 0.2.2-rc.5 and 0.2.3-alpha.4), and registering the same
+    // path twice while it is still mounted is a hard configuration error.
     const disposers = ENDPOINTS.map((endpoint) => ctx.connection.fetch.register({
       path: `${ROUTE_PREFIX}/${endpoint}`,
       methods: ['POST'],
