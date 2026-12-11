@@ -48,7 +48,9 @@ window.__ModuleLoader__.load({
       'error.unknown-endpoint': '未知接口。',
       'error.request-too-large': '请求体过大。',
       'error.bad-request': '请求格式无效。',
+      'error.command-not-editable': '内置指令消息只能回滚，不能编辑重发。',
       'error.unknown': '操作失败，请重试。',
+      commandInput: '指令输入',
     };
     const en = {
       edit: 'Edit and resend', remove: 'Roll back this message and every following turn', copy: 'Copy', copied: 'Copied',
@@ -92,7 +94,9 @@ window.__ModuleLoader__.load({
       'error.unknown-endpoint': 'Unknown endpoint.',
       'error.request-too-large': 'The request body is too large.',
       'error.bad-request': 'Invalid request.',
+      'error.command-not-editable': 'A built-in command message can only be rolled back, never edited and resent.',
       'error.unknown': 'Operation failed. Please try again.',
+      commandInput: 'Command input',
     };
 
     const css = `
@@ -470,6 +474,7 @@ window.__ModuleLoader__.load({
             const result = await remote('execute', {
               sessionId: request.sessionId,
               seq: request.seq,
+              commandId: request.commandId,
               action: request.kind,
               text: request.kind === 'edit' ? request.text : '',
               rewindFiles,
@@ -508,7 +513,7 @@ window.__ModuleLoader__.load({
           const token = request.token;
           patchIf(token, { phase: 'loading', busy: true, error: null });
           try {
-            const details = await remote('inspect', { sessionId: request.sessionId, seq: request.seq }, signalFor(request));
+            const details = await remote('inspect', requestTarget(request), signalFor(request));
             if (current?.token !== token) return;
             patchIf(token, { busy: false, details, phase: 'confirm' });
           } catch (error) {
@@ -524,7 +529,7 @@ window.__ModuleLoader__.load({
           const token = request.token;
           patchIf(token, { checking: true, error: null });
           try {
-            const details = await remote('inspect', { sessionId: request.sessionId, seq: request.seq }, signalFor(request));
+            const details = await remote('inspect', requestTarget(request), signalFor(request));
             if (current?.token !== token) return;
             patchIf(token, { checking: false, details });
           } catch (error) {
@@ -533,20 +538,43 @@ window.__ModuleLoader__.load({
           }
         }
 
-        const isOpenFor = (kind, sessionId, seq) => current !== null && current.kind === kind && current.sessionId === sessionId && current.seq === seq;
+        // A message identifies itself by `seq`; a built-in command bubble only
+        // carries the command id its durable `command/run` recorded.
+        const targetKey = (target) => (target?.commandId === undefined ? target?.seq : target.commandId);
+        const requestTarget = (request) => ({
+          sessionId: request.sessionId,
+          seq: request.seq,
+          commandId: request.commandId,
+        });
 
-        function openEdit(sessionId, seq, text, anchor) {
+        const isOpenFor = (kind, sessionId, target) => current !== null && current.kind === kind
+          && current.sessionId === sessionId && targetKey(current) === targetKey(target);
+
+        // The disabled reason rides `aria-label`/`title`; a disabled action is
+        // never reachable, so it cannot be mis-clicked while a turn runs.
+        const button = (Icon, label, onClick, options = {}) => h('button', {
+          type: 'button',
+          className: 'dmr-action',
+          'aria-label': label,
+          'aria-disabled': options.disabled ? true : undefined,
+          'data-unavailable': options.disabled ? true : undefined,
+          disabled: options.disabled ? true : undefined,
+          title: label,
+          onClick,
+        }, h(Icon, {}));
+
+        function openEdit(sessionId, target, text, anchor) {
           // A write in flight keeps its dialog: replacing it would strand the
           // reply that still owns navigation and source cleanup.
           if (writing()) return;
-          const dialog = { token: {}, instance: ++opens, kind: 'edit', sessionId, seq, text, anchor: anchor ?? null, phase: 'edit', busy: false, checking: true, error: null, details: null, abort: new AbortController() };
+          const dialog = { token: {}, instance: ++opens, kind: 'edit', sessionId, seq: target.seq, commandId: target.commandId, text, anchor: anchor ?? null, phase: 'edit', busy: false, checking: true, error: null, details: null, abort: new AbortController() };
           publish(dialog);
           void inspectEdit(dialog);
         }
 
-        function openDelete(sessionId, seq, text, anchor) {
+        function openDelete(sessionId, target, text, anchor) {
           if (writing()) return;
-          publish({ token: {}, instance: ++opens, kind: 'delete', sessionId, seq, text, anchor: anchor ?? null, phase: 'loading', busy: true, error: null, details: null, abort: new AbortController() });
+          publish({ token: {}, instance: ++opens, kind: 'delete', sessionId, seq: target.seq, commandId: target.commandId, text, anchor: anchor ?? null, phase: 'loading', busy: true, error: null, details: null, abort: new AbortController() });
           void check();
         }
 
@@ -668,25 +696,14 @@ window.__ModuleLoader__.load({
               if (ok) setCopied(true);
             });
           };
-          // The disabled reason rides `aria-label`/`title`; a disabled action is
-          // never reachable, so it cannot be mis-clicked while a turn runs.
-          const button = (Icon, label, onClick, options = {}) => h('button', {
-            type: 'button',
-            className: 'dmr-action',
-            'aria-label': label,
-            'aria-disabled': options.disabled ? true : undefined,
-            'data-unavailable': options.disabled ? true : undefined,
-            disabled: options.disabled ? true : undefined,
-            title: label,
-            onClick,
-          }, h(Icon, {}));
           // The freshly clicked button is the anchor the popover points at;
           // clicking the same action again toggles it closed.
           const openFrom = (kind, event) => {
             const anchor = event?.currentTarget ?? null;
-            if (isOpenFor(kind, sessionId, data.seq)) { close(); return; }
-            if (kind === 'edit') openEdit(sessionId, data.seq, parts.text, anchor);
-            else openDelete(sessionId, data.seq, parts.text, anchor);
+            const target = { seq: data.seq };
+            if (isOpenFor(kind, sessionId, target)) { close(); return; }
+            if (kind === 'edit') openEdit(sessionId, target, parts.text, anchor);
+            else openDelete(sessionId, target, parts.text, anchor);
           };
           return h('div', { className: 'dmr-row' },
             renderFactorySlot('conversation.chat.user.content', { content, loadImage, facts, interactive: true }),
@@ -705,7 +722,40 @@ window.__ModuleLoader__.load({
                 () => copyText())));
         }
 
+        /**
+         * The durable `/goal` (and any future built-in command) input bubble is a
+         * `command-input` chat node projecting a `command/run`; it carries the
+         * command id but no `seq`, so the Host resolves the run from that id. It
+         * has no edit action: a command cannot be resent as a model prompt.
+         */
+        function CommandInputActions({ node, sessionId, renderFactorySlot, loadImage, useSession }) {
+          const data = node.data;
+          const running = typeof useSession === 'function' ? useSession((snapshot) => snapshot.running === true) : false;
+          if (typeof data?.commandId !== 'string') return null;
+          const text = typeof data.text === 'string' ? data.text : '';
+          const name = text.startsWith('/') ? text.split(/\s/u)[0].slice(1) : '';
+          const content = { text, attachments: [], extraBlocks: [] };
+          // Decorate only the leading `/name` token, as the shipped goal bubble does.
+          const facts = name === '' ? {} : { commands: [{ start: 0, end: name.length + 1, name }] };
+          if (typeof renderFactorySlot !== 'function') return h('div', { className: 'dmr-row' }, h('span', null, text));
+          const target = { commandId: data.commandId };
+          const openFrom = (event) => {
+            const anchor = event?.currentTarget ?? null;
+            if (isOpenFor('delete', sessionId, target)) { close(); return; }
+            openDelete(sessionId, target, text, anchor);
+          };
+          return h('div', { className: 'dmr-row', role: 'group', 'aria-label': t('commandInput'), 'data-command-input': '' },
+            renderFactorySlot('conversation.chat.user.content', { content, loadImage, facts, interactive: false }),
+            h('div', { className: 'dmr-actions' },
+              typeof data.time === 'number' ? h('span', { className: 'dmr-time' }, formatMessageClock(data.time, t)) : null,
+              button(IconRollback,
+                running ? t('running') : t('remove'),
+                openFrom,
+                { disabled: running })));
+        }
+
         ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({ name: 'conversation.chat.node', key: 'user', priority: -1, locale: NS }, UserActions));
+        ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({ name: 'conversation.chat.node', key: 'command-input', priority: -1, locale: NS }, CommandInputActions));
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'message-rewind.dialog', locale: NS }, RewindDialog));
       }
     };

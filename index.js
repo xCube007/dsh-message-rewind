@@ -2,7 +2,7 @@ import { promises as fsp } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { prepareCut, userError } from './rewind.js';
+import { prepareCut, commandSeq, userError } from './rewind.js';
 import { planRewind, applyRewind } from './files.js';
 
 /**
@@ -143,8 +143,18 @@ export function apply(ctx) {
     return { events: read.events, meta: { cwd: read.session.cwd, agentPreset: read.session.agentPreset } };
   }
 
-  async function load(sessionId, seq) {
+  /**
+   * Read the cut described by one Client request. A message names its `seq`; a
+   * built-in command bubble only carries the command id its run recorded.
+   * @param sessionId - session whose durable log is cut.
+   * @param request - `{ seq }` for a message, `{ commandId }` for a command.
+   * @returns the inspection, the prepared cut, and the file records it spans.
+   */
+  async function load(sessionId, request) {
     const inspection = await readInspection(sessionId);
+    const seq = request?.commandId === undefined
+      ? request?.seq
+      : commandSeq(inspection.events, request.commandId);
     const cut = prepareCut(inspection.events, seq);
     const records = cut.records.map((recordSeq) => ({
       seq: recordSeq,
@@ -238,8 +248,8 @@ export function apply(ctx) {
     return childId;
   }
 
-  async function inspect(sessionId, seq) {
-    const { inspection, cut, records } = await load(sessionId, seq);
+  async function inspect(sessionId, request) {
+    const { inspection, cut, records } = await load(sessionId, request);
     const { files, incomplete } = describe(records);
     const cwd = inspection.meta.cwd;
     const git = cwd === undefined ? true : await insideGitWorkTree(cwd);
@@ -251,8 +261,11 @@ export function apply(ctx) {
     const action = request?.action;
     if (action !== 'delete' && action !== 'edit') throw userError('bad-action', '操作类型无效。');
     const withFiles = request?.rewindFiles === true;
-    const { inspection, cut, records } = await load(sessionId, request?.seq);
+    const { inspection, cut, records } = await load(sessionId, request);
     if (cut.hasOpenTurn) throw userError('open-turn', '请先停止当前运行，再编辑或回滚消息。');
+    // A command cannot be re-sent as a prompt: the Client sends no edit for it,
+    // and a stale request must not turn `/goal ...` into a model-visible message.
+    if (action === 'edit' && cut.command) throw userError('command-not-editable', '内置指令消息只能回滚，不能编辑重发。');
     if (action === 'edit' && cut.content.some((block) => block.type !== 'text')) throw userError('attachments', '含附件的消息暂时只能回滚，不能编辑。');
     let content = cut.content;
     if (action === 'edit') {
@@ -427,7 +440,7 @@ export function apply(ctx) {
   async function dispatch(endpoint, payload) {
     if (endpoint === 'inspect') {
       const sessionId = String(payload?.sessionId ?? '');
-      return ordered(sessionId, () => inspect(sessionId, payload?.seq));
+      return ordered(sessionId, () => inspect(sessionId, payload));
     }
     if (endpoint === 'execute') {
       const sessionId = String(payload?.sessionId ?? '');

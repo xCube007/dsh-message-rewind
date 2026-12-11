@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { prepareCut, inversePatch, textSide, terminated } from './rewind.js';
+import { prepareCut, commandSeq, inversePatch, textSide, terminated } from './rewind.js';
 
 // Real session order: a turn opens, then the user message lands inside it.
 const base = [
@@ -10,8 +10,8 @@ const base = [
   { seq: 4, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'second' }] } },
 ];
 const events = [...base, { seq: 5, type: 'workspace/changes' }];
-assert.deepEqual(prepareCut(events, 1), { content: [{ type: 'text', text: 'first' }], boundary: undefined, hasOpenTurn: true, records: [5] });
-assert.deepEqual(prepareCut(events, 4), { content: [{ type: 'text', text: 'second' }], boundary: 2, hasOpenTurn: true, records: [5] });
+assert.deepEqual(prepareCut(events, 1), { content: [{ type: 'text', text: 'first' }], boundary: undefined, hasOpenTurn: true, records: [5], command: false });
+assert.deepEqual(prepareCut(events, 4), { content: [{ type: 'text', text: 'second' }], boundary: 2, hasOpenTurn: true, records: [5], command: false });
 const closed = [...base, { seq: 5, type: 'turn/end' }, { seq: 6, type: 'workspace/changes' }];
 assert.equal(prepareCut(closed, 4).hasOpenTurn, false);
 assert.deepEqual(prepareCut(closed, 4).records, [6]);
@@ -51,8 +51,8 @@ const offset = [
   { seq: 44, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'last' }] } },
   { seq: 45, type: 'turn/end' },
 ];
-assert.deepEqual(prepareCut(offset, 44), { content: [{ type: 'text', text: 'last' }], boundary: 42, hasOpenTurn: false, records: [] });
-assert.deepEqual(prepareCut(offset, 41), { content: [{ type: 'text', text: 'later' }], boundary: undefined, hasOpenTurn: false, records: [] });
+assert.deepEqual(prepareCut(offset, 44), { content: [{ type: 'text', text: 'last' }], boundary: 42, hasOpenTurn: false, records: [], command: false });
+assert.deepEqual(prepareCut(offset, 41), { content: [{ type: 'text', text: 'later' }], boundary: undefined, hasOpenTurn: false, records: [], command: false });
 
 // One turn can record `workspace/changes` more than once — the recorder reads
 // when the turn stops and again at `turn/end` for a tool result that settled in
@@ -72,6 +72,39 @@ const repeated = [
 assert.deepEqual(prepareCut(repeated, 1).records, [3, 7]);
 // A record without a turn number cannot be grouped with a later one, so it stays.
 assert.deepEqual(prepareCut([...repeated, { seq: 9, type: 'workspace/changes' }], 1).records, [3, 7, 9]);
+
+// A built-in command (`/goal`, `/goal edit`, …) is a log-only `command/run`
+// with no turn of its own. Its durable bubble projects that run, so the cut lands
+// just before it and removes the command plus every effect that followed.
+const commandLog = [
+  { seq: 0, type: 'permission/preset' },
+  { seq: 1, type: 'command/run', data: { commandId: 'cmd-1', name: 'goal', args: ' ship it', source: { kind: 'user' } } },
+  { seq: 2, type: 'goal/change', data: { kind: 'goal/change' } },
+  { seq: 3, type: 'command/done', data: { commandId: 'cmd-1', kind: 'success' } },
+  { seq: 4, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [{}] } },
+  { seq: 5, type: 'turn/start', data: { turn: 1 } },
+  { seq: 6, type: 'user/message', data: { source: { kind: 'goal', goalId: 'g', revision: 1, round: 1 }, content: [] } },
+  { seq: 7, type: 'workspace/changes', data: { turn: 1 } },
+  { seq: 8, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+];
+assert.deepEqual(prepareCut(commandLog, 1), { content: [], boundary: 0, hasOpenTurn: false, records: [7], command: true });
+assert.equal(commandSeq(commandLog, 'cmd-1'), 1);
+assert.throws(() => commandSeq(commandLog, 'cmd-2'));
+assert.throws(() => commandSeq(commandLog, ''));
+// A command run inside an open turn cuts before that turn, exactly like a message:
+// the branch inherits the turn start, never a turn whose command is gone.
+const commandInsideTurn = [
+  { seq: 0, type: 'turn/start', data: { turn: 1 } },
+  { seq: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'go' }] } },
+  { seq: 2, type: 'workspace/changes', data: { turn: 1 } },
+  { seq: 3, type: 'command/run', data: { commandId: 'cmd-3', name: 'goal', args: ' mid', source: { kind: 'user' } } },
+  { seq: 4, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  { seq: 5, type: 'command/run', data: { commandId: 'cmd-4', name: 'goal', args: ' after', source: { kind: 'user' } } },
+];
+assert.deepEqual(prepareCut(commandInsideTurn, 3), { content: [], boundary: undefined, hasOpenTurn: false, records: [2], command: true });
+assert.deepEqual(prepareCut(commandInsideTurn, 5), { content: [], boundary: 4, hasOpenTurn: false, records: [], command: true });
+// A host-issued command run is not a user message the plugin may cut.
+assert.throws(() => prepareCut([{ seq: 0, type: 'command/run', data: { commandId: 'cmd-9', name: 'permission' } }], 0));
 
 const current = 'zero\none\ntwo\nthree\nfour\n';
 const diff = { before: true, after: true, hunks: [{ oldStart: 2, oldLines: 2, newStart: 2, newLines: 3, lines: [' one\n', '-two\n', '+TWO\n', '+two again\n', ' three\n'] }] };

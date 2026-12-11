@@ -340,6 +340,61 @@ await check('an open turn is refused with a localizable code', async () => {
   assert.equal(envelope.result.error.details.rewindCode, 'open-turn');
 });
 
+// A built-in command (`/goal`) has no `user/message`: its bubble projects the
+// durable `command/run` and only knows the command id, so the Host resolves the
+// cut from the run itself and rolls back the command plus everything it caused.
+const commandEvents = [
+  { seq: 0, type: 'turn/start', data: { turn: 1 } },
+  { seq: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] } },
+  { seq: 2, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  { seq: 3, type: 'command/run', data: { commandId: 'cmd-goal-1', name: 'goal', args: ' ship it', source: { kind: 'user' } } },
+  { seq: 4, type: 'goal/change', data: { kind: 'goal/change' } },
+  { seq: 5, type: 'command/done', data: { commandId: 'cmd-goal-1', kind: 'success' } },
+  { seq: 6, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [{}] } },
+  { seq: 7, type: 'turn/start', data: { turn: 2 } },
+  { seq: 8, type: 'user/message', data: { source: { kind: 'goal', goalId: 'g', revision: 1, round: 1 }, content: [] } },
+  { seq: 9, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
+];
+const makeCommandContext = (extra = {}) => makeContext({
+  sessionQuery: {
+    readSession: async () => ({ session: { id: 'session-source', cwd: 'D:/tmp' }, events: commandEvents }),
+  },
+  ...extra,
+});
+
+await check('a built-in command bubble cuts at its durable run', async () => {
+  apply(makeCommandContext());
+  const inspected = await rpc('inspect', { sessionId: 'session-source', commandId: 'cmd-goal-1' });
+  assert.equal(inspected.envelope.result.ok, true);
+  assert.equal(inspected.envelope.result.value.unfinished, false, 'the finished turns leave no open turn');
+  const { envelope } = await rpc('execute', { sessionId: 'session-source', commandId: 'cmd-goal-1', action: 'delete', rewindFiles: false });
+  assert.equal(envelope.result.ok, true);
+  assert.deepEqual(envelope.result.value, { sessionId: 'session-child', restored: 0, sourceSessionId: 'session-source' });
+});
+
+await check('a command cut refuses edit before forking', async () => {
+  let forks = 0;
+  const context = makeCommandContext({
+    sessionController: {
+      fork: async () => { forks += 1; return { sessionId: 'session-child' }; },
+      create: async () => ({ sessionId: 'session-child' }),
+      prompt: async () => ({ accepted: true }),
+    },
+  });
+  apply(context);
+  const { envelope } = await rpc('execute', { sessionId: 'session-source', commandId: 'cmd-goal-1', action: 'edit', text: '/goal other', rewindFiles: false });
+  assert.equal(envelope.result.ok, false);
+  assert.equal(envelope.result.error.details.rewindCode, 'command-not-editable');
+  assert.equal(forks, 0, 'the refused edit created no branch');
+});
+
+await check('an unknown command id is reported as stale', async () => {
+  apply(makeCommandContext());
+  const { envelope } = await rpc('inspect', { sessionId: 'session-source', commandId: 'cmd-gone' });
+  assert.equal(envelope.result.ok, false);
+  assert.equal(envelope.result.error.details.rewindCode, 'stale-message');
+});
+
 await check('a deleted session is reported with a localizable code', async () => {
   const context = makeContext({
     sessionQuery: {

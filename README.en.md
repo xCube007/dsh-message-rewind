@@ -38,7 +38,9 @@ Edit or roll back your own messages in [DeepSeek Harness](https://github.com/dee
 | Restore files too | When rolling back or editing, if that turn recorded file changes and the record is complete, the popover shows a **Restore file changes** checkbox, ticked by default; clear it to roll back the conversation only. |
 | Stay out of a running task | The action is refused while a turn is still running, so it never races the agent's writes. |
 
-Only your regular messages have these buttons; steering rows injected during a running turn do not offer edit/rollback. The **Copy** button is still there, in the same position.
+Only your regular messages have the edit and rollback buttons; steering rows injected during a running turn offer neither. The **Copy** button is still there, in the same position.
+
+A built-in command bubble (such as `/goal`) is a different node and offers the rollback button only: a command is not a message, so it cannot be resent as a prompt. Rolling it back discards the command and every following turn, and puts the command line back into the composer so you can change it and send it again.
 
 ## Screenshots
 

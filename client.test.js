@@ -463,6 +463,58 @@ await tick();
 assert.ok(!renderDialog(), 'the finished write closes its dialog');
 await new Promise((resolve) => setTimeout(resolve, 400));
 
+// --- a durable built-in command bubble rolls back by its command id ---------
+// `/goal` (and any other command that projects one) is a `command-input` chat
+// node, not a `user/message`: it carries a command id and no `seq`.
+const commandRegistration = registrations.find((entry) => entry.options.key === 'command-input');
+assert.ok(commandRegistration, 'the durable command input bubble is decorated too');
+assert.equal(commandRegistration.options.priority, -1, 'a lower priority shadows the shipped command bubble instead of colliding with it');
+const renderCommand = (data, running = false) => {
+  react.__enter('command');
+  return commandRegistration.component({
+    node: { data },
+    sessionId: 'session-1',
+    renderFactorySlot: (name, props) => { rendered.push([name, props]); return { type: 'bubble' }; },
+    loadImage: () => {},
+    useSession: (selector) => selector({ running }),
+  });
+};
+const commandData = { commandId: 'cmd-goal-1', text: '/goal ship the cover', time: Date.now() };
+const commandTree = renderCommand(commandData);
+assert.equal(commandTree.type, 'div');
+assert.equal(commandTree.props.className, 'dmr-row');
+assert.equal(commandTree.props.role, 'group');
+assert.equal(commandTree.props['aria-label'], 'message-rewind:commandInput', 'the replaced bubble keeps its command-input label');
+const commandContent = rendered.at(-1);
+assert.equal(commandContent[0], 'conversation.chat.user.content', 'the command bubble reuses the shipped user bubble');
+assert.deepEqual(commandContent[1].content, { text: '/goal ship the cover', attachments: [], extraBlocks: [] });
+assert.deepEqual(commandContent[1].facts, { commands: [{ start: 0, end: 5, name: 'goal' }] }, 'only the leading /goal token is chipped');
+assert.equal(commandContent[1].interactive, false, 'the command echo is not editable text');
+const commandActions = commandTree.children[1];
+assert.equal(commandActions.props.className, 'dmr-actions');
+const commandButtons = commandActions.children.filter(Boolean);
+assert.equal(commandButtons.length, 2, 'clock plus rollback; a command cannot be edited or copied');
+assert.match(commandActions.children[0].children[0], /^\d{2}:\d{2}$/, 'the command run carries its own clock');
+assert.ok(renderCommand(commandData, true).children[1].children[1].props.disabled, 'a running turn disables the command rollback');
+
+hostCall = (endpoint, payload) => {
+  if (endpoint === 'execute') return Promise.resolve({ ok: true, value: { sessionId: 'child-1', restored: 0, sourceSessionId: payload.sessionId } });
+  if (endpoint === 'purge') return Promise.resolve({ ok: true, value: { removed: true, archivedOnly: false } });
+  return Promise.resolve({ ok: true, value: { files: [], incomplete: false, unfinished: false } });
+};
+clickAction(commandButtons[1], { tagName: 'BUTTON', id: 'command-rollback' });
+await tick();
+const commandInspect = calls.filter((call) => call[0] === 'host.call' && call[2] === 'inspect').at(-1);
+assert.deepEqual(commandInspect[3], { sessionId: 'session-1', commandId: 'cmd-goal-1' }, 'the command bubble names its run, not a seq');
+assert.ok(renderDialog(), 'the command rollback opens its confirmation');
+footer().children.filter(Boolean).at(-1).props.onClick();
+await tick();
+const commandExecute = calls.filter((call) => call[0] === 'host.call' && call[2] === 'execute').at(-1);
+assert.deepEqual(commandExecute[3], { sessionId: 'session-1', commandId: 'cmd-goal-1', action: 'delete', text: '', rewindFiles: false, clientTimeZone: timeZone },
+  'the command cut travels by command id');
+assert.deepEqual(draftCalls.at(-1), ['child-1', { prompt: '/goal ship the cover', whenDraftExists: 'replace' }], 'the command line returns to the composer');
+await new Promise((resolve) => setTimeout(resolve, 400));
+
 // --- placement: below the button, flipped when needed, always on screen -----
 const geometry = source.match(/#region popover-geometry([\s\S]*?)#endregion/);
 assert.ok(geometry, 'the placement block is marked for extraction');

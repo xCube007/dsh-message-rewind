@@ -15,11 +15,30 @@ export function userError(code, message) {
 }
 
 /**
- * Locate one user message and the branch point just before its turn.
+ * Resolve the durable `command/run` behind one built-in command bubble.
+ * The Client's command bubble carries the command id but not its log position,
+ * so the Host looks the run up instead of trusting a Client-supplied sequence.
+ * @param events - a session's event log, ordered by `seq`.
+ * @param commandId - the command pairing id (`cmd-...`) the run recorded.
+ * @returns the exact `seq` of that run.
+ */
+export function commandSeq(events, commandId) {
+  if (typeof commandId !== 'string' || commandId === '') throw userError('invalid-message', '指令位置无效。');
+  let seq;
+  for (const event of events) {
+    if (event.type === 'command/run' && event.data?.commandId === commandId) seq = event.seq;
+  }
+  if (seq === undefined) throw userError('stale-message', '这条指令已不在当前对话记录里，请刷新后重试。');
+  return seq;
+}
+
+/**
+ * Locate one user message or built-in command and the branch point before its turn.
  * @param events - a session's event prefix, ordered by `seq`.
- * @param seq - the exact `seq` of the user message to cut at.
- * @returns the message content, the fork boundary (undefined when nothing precedes the turn),
- *   whether the cut spans an open turn, and each cut turn's last `workspace/changes` sequence.
+ * @param seq - the exact `seq` of the message or command to cut at.
+ * @returns the message content (empty for a command), the fork boundary (undefined
+ *   when nothing precedes the cut), whether the cut spans an open turn, each cut
+ *   turn's last `workspace/changes` sequence, and whether the target is a command.
  */
 export function prepareCut(events, seq) {
   if (!Number.isSafeInteger(seq) || seq < 0) throw userError('invalid-message', '消息位置无效。');
@@ -27,14 +46,21 @@ export function prepareCut(events, seq) {
   const position = index.get(seq);
   const target = position === undefined ? undefined : events[position];
   if (target === undefined) throw userError('stale-message', '这条消息已不在当前对话记录里，请刷新后重试。');
-  if (target.type !== 'user/message' || target.data?.source?.kind !== 'user') throw userError('not-user-message', '只能编辑或回滚你发送的消息。');
-  const content = structuredClone(target.data.content ?? []);
-  let boundary = position > 0 ? events[position - 1].seq : undefined;
-  for (let cursor = position - 1; cursor >= 0; cursor--) {
-    if (events[cursor].type !== 'turn/start') continue;
-    boundary = cursor > 0 ? events[cursor - 1].seq : undefined;
-    break;
+  // A built-in command is a log-only `command/run` with no turn of its own; the
+  // durable command bubble projects that event, so it cuts like a message.
+  const command = target.type === 'command/run' && target.data?.source?.kind === 'user';
+  if (!command && (target.type !== 'user/message' || target.data?.source?.kind !== 'user')) {
+    throw userError('not-user-message', '只能编辑或回滚你发送的消息。');
   }
+  const content = command ? [] : structuredClone(target.data.content ?? []);
+  // Cut before the turn holding the target. A command between turns has no turn
+  // of its own, so the cut lands on the command itself.
+  let cut = position;
+  for (let cursor = position - 1; cursor >= 0; cursor--) {
+    if (events[cursor].type === 'turn/start') { cut = cursor; break; }
+    if (events[cursor].type === 'turn/end') break;
+  }
+  let boundary = cut > 0 ? events[cut - 1].seq : undefined;
   // A prompt queued while the previous turn ran is a bookkeeping event that sits
   // between that turn and this one. Ending the cut there would hand the branch a
   // still-pending queue item, so step back over those trailing splices.
@@ -55,7 +81,7 @@ export function prepareCut(events, seq) {
   // the same diff twice.
   const records = [];
   const turns = new Set();
-  for (let cursor = events.length - 1; cursor >= position; cursor--) {
+  for (let cursor = events.length - 1; cursor >= cut; cursor--) {
     const event = events[cursor];
     if (event.type !== 'workspace/changes') continue;
     const turn = event.data?.turn;
@@ -65,7 +91,7 @@ export function prepareCut(events, seq) {
     }
     records.unshift(event.seq);
   }
-  return { content, boundary, hasOpenTurn, records };
+  return { content, boundary, hasOpenTurn, records, command };
 }
 
 /**
