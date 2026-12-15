@@ -7,7 +7,8 @@
  * it can be tested against a real directory.
  */
 import { promises as fsp } from 'node:fs';
-import { dirname, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { inversePatch, terminated, textSide, userError } from './rewind.js';
 
 const MAX_TEXT_BYTES = 4 * 1024 * 1024;
@@ -19,16 +20,87 @@ export function insideRoot(root, path) {
   return path !== root && path.startsWith(prefix);
 }
 
+function isWithin(root, path) {
+  const rel = relative(root, path);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+async function realpathOrNearest(path) {
+  let current = path;
+  for (;;) {
+    try {
+      return await fsp.realpath(current);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+      const parent = dirname(current);
+      if (parent === current) throw error;
+      current = parent;
+    }
+  }
+}
+
+/**
+ * Prove a target and its parent directory still resolve inside the recorded
+ * workspace. Lexical prefix checks alone are not enough: a directory junction
+ * inside the workspace can redirect reads and writes elsewhere, and a dangling
+ * symlink at the target would otherwise look like an absent file.
+ * @param root - recorded workspace directory.
+ * @param path - resolved target path under that root.
+ * @param display - user-facing path for errors.
+ */
+export async function assertPathConfined(root, path, display) {
+  let realRoot;
+  let realParent;
+  try {
+    realRoot = await fsp.realpath(root);
+    realParent = await realpathOrNearest(dirname(path));
+  } catch (error) {
+    throw userError('path-escape', `${display} 不在该轮工作区内，或所在目录无法验证，未回滚任何文件。`);
+  }
+  if (!isWithin(realRoot, realParent)) {
+    throw userError('path-escape', `${display} 经链接指向该轮工作区外，未回滚任何文件。`);
+  }
+  try {
+    const info = await fsp.lstat(path);
+    if (info.isSymbolicLink()) throw userError('path-escape', `${display} 是符号链接，未回滚任何文件。`);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+}
+
+/** Replace one text file through a same-directory temp file, never truncating the target in place. */
+async function writeTextAtomic(path, value) {
+  const temporary = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
+  let mode;
+  try {
+    mode = (await fsp.stat(path)).mode & 0o777;
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  try {
+    await fsp.writeFile(temporary, value, {
+      encoding: 'utf8',
+      flag: 'wx',
+      ...(mode === undefined ? {} : { mode }),
+    });
+    if (mode !== undefined) await fsp.chmod(temporary, mode).catch(() => {});
+    await fsp.rename(temporary, path);
+  } catch (error) {
+    await fsp.rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
 /** Read one file as UTF-8 text, reporting absence instead of failing. */
 export async function readFileState(path, display) {
   let info;
   try {
-    info = await fsp.stat(path);
+    info = await fsp.lstat(path);
   } catch (error) {
     if (error?.code === 'ENOENT') return { exists: false, text: null };
     throw userError('file-unreadable', `无法读取 ${display}：${text(error)}`);
   }
-  if (!info.isFile()) throw userError('file-unreadable', `${display} 不是普通文件，未回滚任何文件。`);
+  if (info.isSymbolicLink() || !info.isFile()) throw userError('file-unreadable', `${display} 不是普通文件，未回滚任何文件。`);
   if (info.size > MAX_TEXT_BYTES) throw userError('file-too-large', `${display} 超过文本回滚上限，未回滚任何文件。`);
   const bytes = await fsp.readFile(path);
   try {
@@ -104,6 +176,7 @@ export async function planRewind(readDiff, records) {
     }
   }
   for (const target of targets.values()) {
+    await assertPathConfined(target.root, target.path, target.display);
     target.actual = await readFileState(target.path, target.display);
     let state = { ...target.actual };
     // Newest change first: each diff expects the file as that turn left it.
@@ -124,10 +197,12 @@ async function restoreTargets(done) {
   const failures = [];
   for (const target of [...done].reverse()) {
     try {
+      await assertPathConfined(target.root, target.path, target.display);
       if (!target.actual.exists) await fsp.rm(target.path, { force: true });
       else {
         await fsp.mkdir(dirname(target.path), { recursive: true });
-        await fsp.writeFile(target.path, target.actual.text, 'utf8');
+        await assertPathConfined(target.root, target.path, target.display);
+        await writeTextAtomic(target.path, target.actual.text);
       }
     } catch (restoreError) {
       failures.push(`${target.display}：${text(restoreError)}`);
@@ -146,10 +221,13 @@ export async function applyRewind(targets) {
   try {
     for (const target of targets.values()) {
       if (target.original.exists) {
+        await assertPathConfined(target.root, target.path, target.display);
         await fsp.mkdir(dirname(target.path), { recursive: true });
-        await fsp.writeFile(target.path, target.original.text, 'utf8');
+        await assertPathConfined(target.root, target.path, target.display);
+        await writeTextAtomic(target.path, target.original.text);
         done.push(target);
       } else if (target.actual.exists) {
+        await assertPathConfined(target.root, target.path, target.display);
         await fsp.rm(target.path);
         done.push(target);
       }

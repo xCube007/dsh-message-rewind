@@ -168,12 +168,70 @@ await check('undo restores the pre-rewind state', async () => {
   assert.equal(await fsp.readFile(abs(editedName), 'utf8'), 'zero\none\nTWO\n');
 });
 
+// --- a write failure while preparing the replacement leaves the target intact --
+await check('a failed atomic replacement restores earlier targets and leaves the current one intact', async () => {
+  const firstName = 'atomic-a.txt';
+  const secondName = 'atomic-b.txt';
+  await fsp.writeFile(abs(firstName), 'A after\n', 'utf8');
+  await fsp.writeFile(abs(secondName), 'B after\n', 'utf8');
+  const firstDiff = textDiff(firstName, true, true, [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['-A before', '+A after'] }]);
+  const secondDiff = textDiff(secondName, true, true, [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['-B before', '+B after'] }]);
+  const targets = await planRewind(
+    readDiffFrom({ '20:0': firstDiff, '21:0': secondDiff }),
+    recordsFor([
+      { seq: 20, files: [{ path: firstName, display: firstName }] },
+      { seq: 21, files: [{ path: secondName, display: secondName }] },
+    ]),
+  );
+  const realWriteFile = fsp.writeFile;
+  let injected = false;
+  fsp.writeFile = async function (file, value, ...rest) {
+    if (!injected && String(file).includes(`.${secondName}.`) && String(file).endsWith('.tmp')) {
+      injected = true;
+      await realWriteFile.call(this, file, 'partial');
+      throw Object.assign(new Error('injected disk full'), { code: 'ENOSPC' });
+    }
+    return realWriteFile.call(this, file, value, ...rest);
+  };
+  try {
+    await assert.rejects(() => applyRewind(targets), /injected disk full/);
+  } finally {
+    fsp.writeFile = realWriteFile;
+  }
+  assert.equal(await fsp.readFile(abs(firstName), 'utf8'), 'A after\n', 'the already-rewritten first file was restored');
+  assert.equal(await fsp.readFile(abs(secondName), 'utf8'), 'B after\n', 'the current target was never truncated');
+  assert.deepEqual((await fsp.readdir(workspace)).filter((name) => name.endsWith('.tmp')), [], 'no temp file is left behind');
+});
+
 // --- a path outside the recorded workspace is refused ----------------------
 await check('path outside the workspace is refused', async () => {
   await assert.rejects(
     () => planRewind(readDiffFrom({}), recordsFor([{ seq: 9, files: [{ path: '../escape.txt', display: '../escape.txt' }] }])),
     /不在该轮工作区内/,
   );
+});
+
+// --- a directory link inside the workspace cannot redirect writes outside ----
+await check('a directory link cannot escape the workspace', async () => {
+  const outside = await fsp.mkdtemp(join(tmpdir(), 'dmr-files-outside-'));
+  const linked = join(workspace, 'linked-dir');
+  await fsp.writeFile(join(outside, 'outside.txt'), 'outside\n', 'utf8');
+  try {
+    await fsp.symlink(outside, linked, process.platform === 'win32' ? 'junction' : 'dir');
+    await assert.rejects(
+      () => planRewind(
+        readDiffFrom({}),
+        recordsFor([{ seq: 22, files: [{ path: 'linked-dir/outside.txt', display: 'linked-dir/outside.txt' }] }]),
+      ),
+      /经链接指向该轮工作区外/,
+    );
+    assert.equal(await fsp.readFile(join(outside, 'outside.txt'), 'utf8'), 'outside\n');
+  } catch (error) {
+    if (error?.code !== 'EPERM' && error?.code !== 'EACCES') throw error;
+  } finally {
+    await fsp.rm(linked, { recursive: true, force: true }).catch(() => {});
+    await fsp.rm(outside, { recursive: true, force: true }).catch(() => {});
+  }
 });
 
 // --- invert is a pure total function on absence ----------------------------
@@ -193,4 +251,3 @@ async function readExists(name) {
 
 await fsp.rm(workspace, { recursive: true, force: true });
 console.log(`files self-check passed (${passed} scenarios)`);
-

@@ -1,8 +1,8 @@
 import { promises as fsp } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { prepareCut, commandSeq, userError } from './rewind.js';
+import { prepareCut, commandSeq, pendingInbox, userError } from './rewind.js';
 import { planRewind, applyRewind } from './files.js';
 
 /**
@@ -16,8 +16,24 @@ const ENDPOINTS = ['inspect', 'execute', 'purge'];
 /** Keep the old per-request budget even though the `/api` carrier allows more. */
 const MAX_BODY_BYTES = 1024 * 1024;
 const DIFF_TIMEOUT = 30_000;
-/** Matches the `$DSH_HOME` > `~/.dsh` resolution the harness itself uses, where a blank override counts as unset. */
-const SESSIONS_ROOT = join(process.env.DSH_HOME?.trim() ? process.env.DSH_HOME : join(homedir(), '.dsh'), 'sessions');
+
+/**
+ * Resolve the Harness home the same way `dsh-home-paths` does: an explicit
+ * `$DSH_HOME` beats `~/.dsh`, blank values count as unset, and a leading `~`
+ * is expanded before the path is resolved.
+ * @param configured - raw `$DSH_HOME` value.
+ * @param home - operating-system home directory.
+ * @returns the absolute Harness home directory.
+ */
+export function resolveDshHome(configured = process.env.DSH_HOME, home = homedir()) {
+  const selected = typeof configured === 'string' && configured.trim() !== '' ? configured : join(home, '.dsh');
+  const expanded = selected === '~'
+    ? home
+    : selected.startsWith('~/') || selected.startsWith('~\\') ? join(home, selected.slice(2)) : selected;
+  return resolve(expanded);
+}
+
+const SESSIONS_ROOT = join(resolveDshHome(), 'sessions');
 /** The harness mints `session-<uuid>`; refuse anything that could address a path. */
 const SESSION_ID = /^session-[0-9a-zA-Z]+(?:-[0-9a-zA-Z]+)*$/;
 
@@ -163,20 +179,6 @@ export function apply(ctx) {
     return { inspection, cut, records };
   }
 
-  /** Replay the inbox splices to count prompts still waiting for a turn. */
-  function pendingQueue(events) {
-    let queued = 0;
-    for (const event of events) {
-      if (event.type !== 'agent/inbox/spliced') continue;
-      const data = event.data;
-      if (data?.target !== 'next-turn') continue;
-      const removed = Number(data.removedCount ?? 0);
-      const inserted = Array.isArray(data.inserted) ? data.inserted.length : 0;
-      queued = Math.max(0, queued - removed) + inserted;
-    }
-    return queued;
-  }
-
   function describe(records) {
     const files = new Map();
     let incomplete = false;
@@ -227,9 +229,33 @@ export function apply(ctx) {
 
   async function forkOrCreate(sessionId, boundary, meta) {
     let childId;
+    let inherited = [];
     if (boundary !== undefined) {
       const forked = await ctx.sessionController.fork({ sessionId, atSeq: boundary });
       childId = forked.sessionId;
+      // A fork copies the source prefix as-is. When a prompt was queued during
+      // the turn before the cut, its insertion precedes `turn/end` while its
+      // later claim-removal sits after the next `turn/start`; the child would
+      // inherit the still-pending item and run it ahead of our new prompt.
+      // Replay the prefix and remove every inherited pending item before the
+      // child is used. A removal is a normal durable queue splice.
+      inherited = pendingInbox(meta.events, boundary);
+      for (const message of inherited) {
+        if (typeof message?.id !== 'string' || message.id === '') {
+          await purge(childId).catch(() => {});
+          throw userError('queue-clear-failed', '排队消息状态无效，未执行回滚。');
+        }
+        try {
+          await ctx.sessionController.updateQueue({
+            sessionId: childId,
+            itemId: message.id,
+            action: { kind: 'remove' },
+          });
+        } catch (error) {
+          await purge(childId).catch(() => {});
+          throw userError('queue-clear-failed', `无法清除分支继承的排队消息：${text(error)}`);
+        }
+      }
     } else {
       // The first-message cut has no boundary to fork at, so it creates a fresh
       // session. A bare `cwd` is not attached to any workspace, while the fork
@@ -253,7 +279,7 @@ export function apply(ctx) {
     const { files, incomplete } = describe(records);
     const cwd = inspection.meta.cwd;
     const git = cwd === undefined ? true : await insideGitWorkTree(cwd);
-    return { files, incomplete, unfinished: cut.hasOpenTurn, queued: pendingQueue(inspection.events), git };
+    return { files, incomplete, unfinished: cut.hasOpenTurn, queued: pendingInbox(inspection.events).length, git };
   }
 
   async function execute(request) {
@@ -287,7 +313,7 @@ export function apply(ctx) {
     }
     let childId;
     try {
-      childId = await forkOrCreate(sessionId, cut.boundary, inspection.meta);
+      childId = await forkOrCreate(sessionId, cut.boundary, { ...inspection.meta, events: inspection.events });
       if (action === 'edit') {
         await ctx.sessionController.prompt({
           requestId: randomUUID(),
@@ -514,4 +540,3 @@ export function apply(ctx) {
 
   ctx.effect(registerRoutes, 'message-rewind: api fetch routes');
 }
-

@@ -33,6 +33,30 @@ export function commandSeq(events, commandId) {
 }
 
 /**
+ * Replay durable inbox splices into the messages still waiting for a turn.
+ * A fork copies the source prefix as-is, so these are also the items a child
+ * would inherit when the branch point is `throughSeq`.
+ * @param events - a session's event log, ordered by `seq`.
+ * @param throughSeq - highest sequence to include; defaults to the whole log.
+ * @returns pending messages in their queue order (next-turn before next-step).
+ */
+export function pendingInbox(events, throughSeq = Infinity) {
+  const queues = { 'next-turn': [], 'next-step': [] };
+  for (const event of events) {
+    if (event.seq > throughSeq) continue;
+    if (event.type !== 'agent/inbox/spliced') continue;
+    const splice = event.data;
+    const queue = queues[splice?.target];
+    if (queue === undefined || !Array.isArray(splice.inserted)) continue;
+    const start = Number.isSafeInteger(splice.start) ? splice.start : queue.length;
+    const removed = Number.isSafeInteger(splice.removedCount) ? splice.removedCount : 0;
+    if (start < 0 || start > queue.length || removed < 0 || start + removed > queue.length) continue;
+    queue.splice(start, removed, ...splice.inserted);
+  }
+  return [...queues['next-turn'], ...queues['next-step']];
+}
+
+/**
  * Locate one user message or built-in command and the branch point before its turn.
  * @param events - a session's event prefix, ordered by `seq`.
  * @param seq - the exact `seq` of the message or command to cut at.
@@ -81,11 +105,21 @@ export function prepareCut(events, seq) {
   // the same diff twice.
   const records = [];
   const turns = new Set();
+  const turnStarts = new Map();
+  for (let cursor = 0; cursor < events.length; cursor += 1) {
+    const event = events[cursor];
+    if (event.type === 'turn/start' && Number.isSafeInteger(event.data?.turn)) turnStarts.set(event.data.turn, cursor);
+  }
   for (let cursor = events.length - 1; cursor >= cut; cursor--) {
     const event = events[cursor];
     if (event.type !== 'workspace/changes') continue;
     const turn = event.data?.turn;
     if (Number.isSafeInteger(turn)) {
+      // A recorder may append an older turn's late record after a newer turn
+      // has started. A record belongs to this cut only when its own turn starts
+      // at or after the cut; array position alone is not enough.
+      const turnStart = turnStarts.get(turn);
+      if (turnStart !== undefined && turnStart < cut) continue;
       if (turns.has(turn)) continue;
       turns.add(turn);
     }

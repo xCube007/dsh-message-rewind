@@ -17,10 +17,10 @@ git clone https://github.com/xCube007/dsh-message-rewind.git
 
 ```bash
 node manifest.test.js # 包元数据：engines.dsh、manifestVersion、客户端 bundle id 与包名一致
-node rewind.test.js   # 切点 / diff 逆向数学
-node files.test.js    # 文件回滚：新建、删除、修改、无结尾换行、BOM、冲突拒绝、无 hunk 拒绝、跨轮回卷、undo
-node index.test.js    # Host 端：路由/信封/错误码、purge 的目录定位与越权拒绝、失败分支清理、undo 失败错误码
-node client.test.js   # 客户端：用 stub React 跑主交互（渲染按钮 → 编辑 → inspect → execute → purge → 错误本地化），以及写入无超时、时区透传和小窗定位数学
+node rewind.test.js   # 切点 / diff 逆向数学、真实 inbox splice 顺序、迟到记录归属
+node files.test.js    # 文件回滚：新建、删除、修改、无结尾换行、BOM、冲突拒绝、无 hunk 拒绝、跨轮回卷、undo、原子写失败、链接越界
+node index.test.js    # Host 端：路由/错误码、purge 越权拒绝、失败分支清理、继承队列清理、DSH_HOME 解析、undo 失败错误码
+node client.test.js   # 客户端：用 stub React 跑主交互（渲染按钮 → 编辑 → inspect → execute → purge → 错误本地化），以及写入无超时、时区透传、可访问性原因、IME Esc 和小窗定位数学
 ```
 
 `npm test` 会依次跑这五个文件。
@@ -79,7 +79,7 @@ cordis.patch.yml    bundle patch
 
 ## 发布到 npm
 
-npm 上最新是 `dsh-message-rewind@1.7.3`（2026-12-13 发布），本次复核 rc.2 后发布 `1.7.4`。发布用 granular access token（Read and write + All packages + **Bypass 2FA**），token 存本机私有文件、不要进仓库；用临时 npmrc 传给 npm：
+发布前先确认 npm 的 `latest` 与即将发布的 `package.json` 版本不同，且 Release notes 对应本版 `package.json`。发布用 granular access token（Read and write + All packages + **Bypass 2FA**），token 存本机私有文件、不要进仓库；用临时 npmrc 传给 npm：
 
 ```powershell
 $token = (Get-Content '<本机 token 文件>' -Raw).Trim()

@@ -10,14 +10,14 @@
  */
 import assert from 'node:assert/strict';
 import { promises as fsp } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 // `SESSIONS_ROOT` is fixed when the module loads, so point it at a throwaway
 // home before importing; the purge checks below create and remove real paths.
 const testHome = await fsp.mkdtemp(join(tmpdir(), 'dmr-home-'));
 process.env.DSH_HOME = testHome;
-const { apply, sessionDirectory, validSessionId } = await import('./index.js');
+const { apply, sessionDirectory, validSessionId, resolveDshHome } = await import('./index.js');
 const sessionsRoot = join(testHome, 'sessions');
 await fsp.mkdir(sessionsRoot, { recursive: true });
 
@@ -59,6 +59,12 @@ await check('id validation matches the harness format', async () => {
   assert.equal(validSessionId('session-..'), false);
   assert.equal(validSessionId('session-1/../..'), false);
   assert.equal(validSessionId(42), false);
+});
+
+await check('DSH_HOME supports the same blank fallback and tilde expansion as the harness', async () => {
+  assert.equal(resolveDshHome(), testHome, 'an explicit absolute home is resolved as-is');
+  assert.equal(resolveDshHome('~/custom-dsh'), join(homedir(), 'custom-dsh'));
+  assert.equal(resolveDshHome('   '), join(homedir(), '.dsh'));
 });
 
 await check('a junction cannot escape the sessions root', async () => {
@@ -209,6 +215,44 @@ await check('execute binds the replacement to the source workspace', async () =>
   assert.deepEqual(routeCalls.filter((call) => call[0] === 'create').at(-1)[1], { workspaceId: 'ws-1', agentPreset: 'preset-a' });
   assert.equal(promptCalls.at(-1).clientTimeZone, 'Asia/Tokyo', 'the resent prompt keeps the browser time zone');
   assert.equal(promptCalls.at(-1).sessionId, 'session-child', 'the prompt goes to the branch, not the source');
+});
+
+// A follow-up queued during the preceding turn is inserted before its turn/end
+// and claimed after the next turn/start. The fork keeps the insert but not the
+// later claim, so the Host must remove the inherited queue item before resending
+// the edit; otherwise the rolled-back prompt runs first in the child.
+await check('execute clears the fork-inherited inbox before prompting the replacement', async () => {
+  const order = [];
+  const queueEvents = [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'first' }] } },
+    { seq: 2, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [{ id: 'queued-1' }] } },
+    { seq: 3, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    { seq: 4, type: 'turn/start', data: { turn: 2 } },
+    { seq: 5, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
+    { seq: 6, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'queued' }] } },
+    { seq: 7, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
+    { seq: 8, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [{ id: 'queued-2' }] } },
+  ];
+  const clearCalls = [];
+  const context = makeContext({
+    sessionQuery: {
+      readSession: async () => ({ session: { id: 'session-source', cwd: 'D:/tmp' }, events: queueEvents }),
+    },
+    sessionController: {
+      fork: async () => { order.push('fork'); return { sessionId: 'session-child' }; },
+      create: async () => ({ sessionId: 'session-child' }),
+      updateQueue: async (request) => { order.push('clear'); clearCalls.push(request); return { accepted: true }; },
+      prompt: async () => { order.push('prompt'); return { accepted: true }; },
+    },
+  });
+  apply(context);
+  const inspected = await rpc('inspect', { sessionId: 'session-source', seq: 6 });
+  assert.equal(inspected.envelope.result.value.queued, 1, 'the still-pending follow-up is reported');
+  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 6, action: 'edit', text: 'edited', rewindFiles: false });
+  assert.equal(envelope.result.ok, true);
+  assert.deepEqual(clearCalls, [{ sessionId: 'session-child', itemId: 'queued-1', action: { kind: 'remove' } }]);
+  assert.deepEqual(order, ['fork', 'clear', 'prompt'], 'inherited work is removed before the replacement is queued');
 });
 
 // Pins are keyed by session id, so a new branch would start unpinned and the

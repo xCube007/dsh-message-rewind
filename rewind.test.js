@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { prepareCut, commandSeq, inversePatch, textSide, terminated } from './rewind.js';
+import { prepareCut, commandSeq, pendingInbox, inversePatch, textSide, terminated } from './rewind.js';
 
 // Real session order: a turn opens, then the user message lands inside it.
 const base = [
@@ -38,6 +38,33 @@ const doubleQueued = [
   { seq: 6, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'x' }] } },
 ];
 assert.equal(prepareCut(doubleQueued, 6).boundary, 2);
+
+// The common ordering in the current Host: a follow-up queued during turn 1 is
+// inserted before that turn ends, then claimed (removed) only after turn 2 has
+// opened. A fork at the turn-2 boundary therefore inherits the inserted item;
+// replaying the prefix must expose it so the Host can clear it from the child.
+const queuedWhileRunning = [
+  { seq: 0, type: 'turn/start', data: { turn: 1 } },
+  { seq: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'first' }] } },
+  { seq: 2, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [{ id: 'queued-b' }] } },
+  { seq: 3, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  { seq: 4, type: 'turn/start', data: { turn: 2 } },
+  { seq: 5, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
+  { seq: 6, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'queued' }] } },
+  { seq: 7, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
+];
+const queuedCut = prepareCut(queuedWhileRunning, 6);
+assert.equal(queuedCut.boundary, 3);
+assert.deepEqual(pendingInbox(queuedWhileRunning, queuedCut.boundary).map((item) => item.id), ['queued-b']);
+assert.deepEqual(pendingInbox(queuedWhileRunning), [], 'the real next turn later claims the queued item');
+const mixedInbox = [
+  { seq: 0, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] } },
+  { seq: 1, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 1, removedCount: 1, inserted: [{ id: 'b2' }] } },
+  { seq: 2, type: 'agent/inbox/spliced', data: { target: 'next-step', start: 0, inserted: [{ id: 's' }] } },
+  { seq: 3, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
+];
+assert.deepEqual(pendingInbox(mixedInbox).map((item) => item.id), ['b2', 'c', 's']);
+assert.deepEqual(pendingInbox(mixedInbox, 1).map((item) => item.id), ['a', 'b2', 'c']);
 assert.throws(() => prepareCut(events, 2));
 assert.throws(() => prepareCut(events, 0));
 assert.throws(() => prepareCut(events, 99));
@@ -72,6 +99,22 @@ const repeated = [
 assert.deepEqual(prepareCut(repeated, 1).records, [3, 7]);
 // A record without a turn number cannot be grouped with a later one, so it stays.
 assert.deepEqual(prepareCut([...repeated, { seq: 9, type: 'workspace/changes' }], 1).records, [3, 7, 9]);
+
+// The recorder can append an ended turn's record asynchronously after the next
+// turn has already opened. Its position then falls inside the next cut, but its
+// own turn is retained history and must not be rolled back with the cut turns.
+const lateRecord = [
+  { seq: 0, type: 'turn/start', data: { turn: 1 } },
+  { seq: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'first' }] } },
+  { seq: 2, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  { seq: 3, type: 'turn/start', data: { turn: 2 } },
+  { seq: 4, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'second' }] } },
+  { seq: 5, type: 'workspace/changes', data: { turn: 1 } },
+  { seq: 6, type: 'workspace/changes', data: { turn: 2 } },
+  { seq: 7, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
+];
+assert.deepEqual(prepareCut(lateRecord, 4).records, [6], 'a late record for a retained turn is ignored');
+assert.deepEqual(prepareCut(lateRecord, 1).records, [5, 6], 'both turns are cut when cutting the first message');
 
 // A built-in command (`/goal`, `/goal edit`, …) is a log-only `command/run`
 // with no turn of its own. Its durable bubble projects that run, so the cut lands
@@ -138,4 +181,3 @@ assert.equal(textSide(true, createdBlank, true), 'a\n\nb\n');
 assert.equal(textSide(false, createdBlank, false), null);
 
 console.log('rewind self-check passed');
-

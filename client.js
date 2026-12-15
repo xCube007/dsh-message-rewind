@@ -49,6 +49,7 @@ window.__ModuleLoader__.load({
       'error.request-too-large': '请求体过大。',
       'error.bad-request': '请求格式无效。',
       'error.command-not-editable': '内置指令消息只能回滚，不能编辑重发。',
+      'error.queue-clear-failed': '无法清除分支继承的排队消息，操作已取消。',
       'error.unknown': '操作失败，请重试。',
       commandInput: '指令输入',
     };
@@ -95,6 +96,7 @@ window.__ModuleLoader__.load({
       'error.request-too-large': 'The request body is too large.',
       'error.bad-request': 'Invalid request.',
       'error.command-not-editable': 'A built-in command message can only be rolled back, never edited and resent.',
+      'error.queue-clear-failed': 'The branch inherited queued messages that could not be cleared, so the operation was cancelled.',
       'error.unknown': 'Operation failed. Please try again.',
       commandInput: 'Command input',
     };
@@ -107,8 +109,9 @@ window.__ModuleLoader__.load({
       .dmr-action svg{width:calc(15px + var(--dsh-content-font-delta,0px));height:calc(15px + var(--dsh-content-font-delta,0px))}
       .dmr-action:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
       .dmr-action:disabled,.dmr-action[data-unavailable]{cursor:default;opacity:.4}
-      .dmr-action:disabled:hover{background:0 0;color:var(--dsw-alias-label-tertiary)}
+      .dmr-action:disabled:hover,.dmr-action[data-unavailable]:hover{background:0 0;color:var(--dsw-alias-label-tertiary)}
       .dmr-action:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
+      .dmr-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
       .dmr-layer{position:fixed;inset:0;z-index:1000;pointer-events:none}
       .dmr-pop{position:fixed;z-index:1;box-sizing:border-box;visibility:hidden;pointer-events:auto;padding:14px 14px 12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);box-shadow:var(--dsw-elevation-prominent);font-size:13px;line-height:20px}
       .dmr-pop-edit{width:min(520px,calc(100vw - 16px))}
@@ -230,6 +233,13 @@ window.__ModuleLoader__.load({
     }
     // #endregion
 
+    // #region escape-key
+    /** Escape dismisses only when it is ours, not an IME candidate cancellation. */
+    function dismissesOnEscape(event, locked) {
+      return event?.key === 'Escape' && event.isComposing !== true && event.keyCode !== 229 && !locked;
+    }
+    // #endregion
+
     function Popover({ anchor, kind, title, note, locked, onClose, children, footer }) {
       const ref = React.useRef(null);
       const [layout, setLayout] = React.useState(null);
@@ -270,7 +280,7 @@ window.__ModuleLoader__.load({
         const caf = typeof window.cancelAnimationFrame === 'function' ? window.cancelAnimationFrame.bind(window) : null;
         const schedule = raf === null ? measure : () => { if (frame !== 0) return; frame = raf(() => { frame = 0; measure(); }); };
         const onKey = (event) => {
-          if (event.key === 'Escape' && !lockedRef.current) { event.preventDefault(); onClose(); return; }
+          if (dismissesOnEscape(event, lockedRef.current)) { event.preventDefault(); onClose(); return; }
           if (event.key !== 'Tab' || !node) return;
           const items = [...(node.querySelectorAll?.('textarea:not(:disabled), input:not(:disabled), button:not(:disabled)') ?? [])];
           if (items.length === 0) { event.preventDefault(); return; }
@@ -550,17 +560,17 @@ window.__ModuleLoader__.load({
         const isOpenFor = (kind, sessionId, target) => current !== null && current.kind === kind
           && current.sessionId === sessionId && targetKey(current) === targetKey(target);
 
-        // The disabled reason rides `aria-label`/`title`; a disabled action is
-        // never reachable, so it cannot be mis-clicked while a turn runs.
+        // Unavailable actions stay focusable (`aria-disabled`, not native
+        // `disabled`) so keyboard and screen-reader users can hear the reason.
         const button = (Icon, label, onClick, options = {}) => h('button', {
           type: 'button',
           className: 'dmr-action',
           'aria-label': label,
           'aria-disabled': options.disabled ? true : undefined,
+          'aria-describedby': options.describedBy,
           'data-unavailable': options.disabled ? true : undefined,
-          disabled: options.disabled ? true : undefined,
-          title: label,
-          onClick,
+          title: options.title ?? label,
+          onClick: options.disabled ? undefined : onClick,
         }, h(Icon, {}));
 
         function openEdit(sessionId, target, text, anchor) {
@@ -600,6 +610,7 @@ window.__ModuleLoader__.load({
             h('input', {
               type: 'checkbox',
               checked: selected,
+              disabled: dialog.busy,
               onChange: (event) => patchIf(dialog.token, { withFiles: event.target.checked }),
             }),
             h('span', null, t('restoreFiles'))) : null;
@@ -667,6 +678,7 @@ window.__ModuleLoader__.load({
         function UserActions({ node, sessionId, renderFactorySlot, loadImage, useSession }) {
           const data = node.data;
           const running = typeof useSession === 'function' ? useSession((snapshot) => snapshot.running === true) : false;
+          const reasonBase = React.useId();
           const [copied, setCopied] = React.useState(false);
           const copyPending = React.useRef(false);
           React.useEffect(() => {
@@ -688,6 +700,10 @@ window.__ModuleLoader__.load({
           if (typeof data?.seq !== 'number') return null;
           if (typeof renderFactorySlot !== 'function') return h('div', { className: 'dmr-row' }, h('span', null, parts.text));
           const attachmentBlocked = parts.attachments.length > 0 || parts.rest.length > 0;
+          const editReason = running ? t('running') : attachmentBlocked ? t('attachments') : null;
+          const rollbackReason = running ? t('running') : null;
+          const editReasonId = `${reasonBase}-edit-reason`;
+          const rollbackReasonId = `${reasonBase}-rollback-reason`;
           const copyText = () => {
             if (copied || copyPending.current) return;
             copyPending.current = true;
@@ -710,16 +726,26 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dmr-actions' },
               data.time === undefined ? null : h('span', { className: 'dmr-time' }, formatMessageClock(data.time, t)),
               button(IconEdit,
-                attachmentBlocked ? t('attachments') : running ? t('running') : t('edit'),
+                t('edit'),
                 (event) => openFrom('edit', event),
-                { disabled: running || attachmentBlocked }),
+                {
+                  disabled: editReason !== null,
+                  describedBy: editReason === null ? undefined : editReasonId,
+                  title: editReason ?? t('edit'),
+                }),
               button(IconRollback,
-                running ? t('running') : t('remove'),
+                t('remove'),
                 (event) => openFrom('delete', event),
-                { disabled: running }),
+                {
+                  disabled: rollbackReason !== null,
+                  describedBy: rollbackReason === null ? undefined : rollbackReasonId,
+                  title: rollbackReason ?? t('remove'),
+                }),
               button(copied ? IconCheck : IconCopy,
                 copied ? t('copied') : t('copy'),
-                () => copyText())));
+                () => copyText()),
+              editReason === null ? null : h('span', { id: editReasonId, className: 'dmr-sr' }, editReason),
+              rollbackReason === null ? null : h('span', { id: rollbackReasonId, className: 'dmr-sr' }, rollbackReason)));
         }
 
         /**
@@ -731,6 +757,7 @@ window.__ModuleLoader__.load({
         function CommandInputActions({ node, sessionId, renderFactorySlot, loadImage, useSession }) {
           const data = node.data;
           const running = typeof useSession === 'function' ? useSession((snapshot) => snapshot.running === true) : false;
+          const reasonBase = React.useId();
           if (typeof data?.commandId !== 'string') return null;
           const text = typeof data.text === 'string' ? data.text : '';
           const name = text.startsWith('/') ? text.split(/\s/u)[0].slice(1) : '';
@@ -739,6 +766,8 @@ window.__ModuleLoader__.load({
           const facts = name === '' ? {} : { commands: [{ start: 0, end: name.length + 1, name }] };
           if (typeof renderFactorySlot !== 'function') return h('div', { className: 'dmr-row' }, h('span', null, text));
           const target = { commandId: data.commandId };
+          const rollbackReason = running ? t('running') : null;
+          const rollbackReasonId = `${reasonBase}-rollback-reason`;
           const openFrom = (event) => {
             const anchor = event?.currentTarget ?? null;
             if (isOpenFor('delete', sessionId, target)) { close(); return; }
@@ -749,9 +778,14 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dmr-actions' },
               typeof data.time === 'number' ? h('span', { className: 'dmr-time' }, formatMessageClock(data.time, t)) : null,
               button(IconRollback,
-                running ? t('running') : t('remove'),
+                t('remove'),
                 openFrom,
-                { disabled: running })));
+                {
+                  disabled: rollbackReason !== null,
+                  describedBy: rollbackReason === null ? undefined : rollbackReasonId,
+                  title: rollbackReason ?? t('remove'),
+                }),
+              rollbackReason === null ? null : h('span', { id: rollbackReasonId, className: 'dmr-sr' }, rollbackReason)));
         }
 
         ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({ name: 'conversation.chat.node', key: 'user', priority: -1, locale: NS }, UserActions));
@@ -761,6 +795,3 @@ window.__ModuleLoader__.load({
     };
   },
 });
-
-
-

@@ -211,14 +211,21 @@ assert.match(actions.children[0].children[0], /^\d{2}:\d{2}$/, 'today shows a 24
 // an older message carries the localized date prefix, like the shipped row
 const oldTree = renderUser({ seq: 9, time: Date.now() - 400 * 24 * 60 * 60 * 1000, content: [{ type: 'text', text: 'old' }] });
 assert.match(oldTree.children[1].children[0].children[0], /^message-rewind:clock\.ymd \d{2}:\d{2}$/);
-assert.ok(renderUser(data, true).children[1].children[1].props.disabled, 'a running turn disables edit');
+const runningTree = renderUser(data, true);
+const runningEdit = runningTree.children[1].children[1];
+assert.equal(runningEdit.props['aria-disabled'], true, 'a running turn disables edit');
+assert.equal(runningEdit.props.disabled, undefined, 'the unavailable action stays focusable');
+const runningReason = queryAll(runningTree, (element) => element.props?.id === runningEdit.props['aria-describedby'])[0];
+assert.equal(runningReason?.children.join(''), 'message-rewind:running', 'the unavailable edit explains itself through aria-describedby');
 
 // --- an attachment message disables edit just like the host does -----------
 const imageTicket = { attachmentId: 'img-1', mediaType: 'image/png', bytes: 1, width: 1, height: 1 };
 const imageTree = renderUser({ seq: 8, time: Date.now(), content: [{ type: 'image', attachment: imageTicket }] });
 const imageButtons = imageTree.children[1].children.filter(Boolean).slice(1);
-assert.equal(imageButtons[0].props.disabled, true, 'attachment messages disable edit');
-assert.equal(imageButtons[1].props.disabled, undefined, 'attachment messages stay available for rollback');
+assert.equal(imageButtons[0].props['aria-disabled'], true, 'attachment messages disable edit');
+assert.equal(imageButtons[1].props['aria-disabled'], undefined, 'attachment messages stay available for rollback');
+const attachmentReason = queryAll(imageTree, (element) => element.props?.id === imageButtons[0].props['aria-describedby'])[0];
+assert.equal(attachmentReason?.children.join(''), 'message-rewind:attachments', 'the attachment reason is available to assistive tech');
 
 // --- the dialog is a popover anchored to the clicked button -----------------
 const renderDialog = () => { react.__enter('dialog'); return overlayRegistration.component({}); };
@@ -495,7 +502,11 @@ assert.equal(commandActions.props.className, 'dmr-actions');
 const commandButtons = commandActions.children.filter(Boolean);
 assert.equal(commandButtons.length, 2, 'clock plus rollback; a command cannot be edited or copied');
 assert.match(commandActions.children[0].children[0], /^\d{2}:\d{2}$/, 'the command run carries its own clock');
-assert.ok(renderCommand(commandData, true).children[1].children[1].props.disabled, 'a running turn disables the command rollback');
+const runningCommandTree = renderCommand(commandData, true);
+const runningCommand = runningCommandTree.children[1].children[1];
+assert.equal(runningCommand.props['aria-disabled'], true, 'a running turn disables the command rollback');
+const commandReason = queryAll(runningCommandTree, (element) => element.props?.id === runningCommand.props['aria-describedby'])[0];
+assert.equal(commandReason?.children.join(''), 'message-rewind:running', 'the unavailable command action explains itself too');
 
 hostCall = (endpoint, payload) => {
   if (endpoint === 'execute') return Promise.resolve({ ok: true, value: { sessionId: 'child-1', restored: 0, sourceSessionId: payload.sessionId } });
@@ -539,5 +550,14 @@ assert.equal(
   placePopover({ left: 600, top: 40, width: 28, bottom: 68 }, { width: 320, height: 900 }, { width: 1280, height: 500 }).top,
   8,
   'an oversized popover pins to the top edge instead of running off screen');
+
+const escapeRegion = source.match(/#region escape-key([\s\S]*?)#endregion/);
+assert.ok(escapeRegion, 'the escape-key guard is marked for extraction');
+const { dismissesOnEscape } = new Function(`${escapeRegion[1]}\nreturn { dismissesOnEscape };`)();
+assert.equal(dismissesOnEscape({ key: 'Escape' }, false), true);
+assert.equal(dismissesOnEscape({ key: 'Escape', isComposing: true }, false), false, 'IME candidate cancellation keeps the draft');
+assert.equal(dismissesOnEscape({ key: 'Escape', keyCode: 229 }, false), false, 'legacy IME composition key codes do not close the dialog');
+assert.equal(dismissesOnEscape({ key: 'Escape' }, true), false, 'a busy write still cannot be dismissed');
+assert.equal(dismissesOnEscape({ key: 'Enter' }, false), false);
 
 console.log('client self-check passed');
