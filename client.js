@@ -435,7 +435,7 @@ window.__ModuleLoader__.load({
         // Session-added frame that races this reply, so pull the Session list
         // (a refresh) until the row lands before navigating; otherwise
         // `openSession` throws and strands the user on the source conversation.
-        async function openCreated(sessionId, draftText) {
+        async function openCreated(sessionId) {
           const catalogued = () => {
             try {
               return ctx.sessions.list.getSnapshot().byId[sessionId] !== undefined;
@@ -448,26 +448,6 @@ window.__ModuleLoader__.load({
             await ctx.sessions.refresh().catch(() => {});
           }
           ctx.uiWorkspace.openSession(sessionId);
-          restoreDraft(sessionId, draftText);
-        }
-
-        /**
-         * A rollback removes the message itself, so put its text back into the
-         * replacement conversation's composer: the user can then edit and resend
-         * without retyping. The Conversation input hub exposes this draft seed
-         * (ui-workspace starts new sessions through it too); a failure must never
-         * undo the rollback that already happened.
-         */
-        function restoreDraft(sessionId, text) {
-          if (typeof text !== 'string' || text.trim() === '') return;
-          try {
-            const binding = ctx.sessions.binding?.(sessionId);
-            const conversation = ctx.get?.('conversation');
-            if (binding === undefined || conversation === undefined) return;
-            conversation.input?.requestDraftInitialization?.(binding, { prompt: text, whenDraftExists: 'replace' });
-          } catch (error) {
-            console.warn('[message-rewind] could not put the rolled-back message back into the composer:', error instanceof Error ? error.message : String(error));
-          }
         }
 
         async function execute(rewindFiles) {
@@ -496,7 +476,7 @@ window.__ModuleLoader__.load({
             // Navigate first so the source's client reference is released, then let
             // the host retire its log: the sidebar keeps exactly one conversation.
             try {
-              await openCreated(result.sessionId, request.kind === 'delete' ? request.text : undefined);
+              await openCreated(result.sessionId);
             } catch (error) {
               // The rollback happened; never retire the source the UI still shows.
               console.warn('[message-rewind] the new conversation could not be opened:', error instanceof Error ? error.message : String(error));
@@ -582,9 +562,9 @@ window.__ModuleLoader__.load({
           void inspectEdit(dialog);
         }
 
-        function openDelete(sessionId, target, text, anchor) {
+        function openDelete(sessionId, target, anchor) {
           if (writing()) return;
-          publish({ token: {}, instance: ++opens, kind: 'delete', sessionId, seq: target.seq, commandId: target.commandId, text, anchor: anchor ?? null, phase: 'loading', busy: true, error: null, details: null, abort: new AbortController() });
+          publish({ token: {}, instance: ++opens, kind: 'delete', sessionId, seq: target.seq, commandId: target.commandId, anchor: anchor ?? null, phase: 'loading', busy: true, error: null, details: null, abort: new AbortController() });
           void check();
         }
 
@@ -719,7 +699,7 @@ window.__ModuleLoader__.load({
             const target = { seq: data.seq };
             if (isOpenFor(kind, sessionId, target)) { close(); return; }
             if (kind === 'edit') openEdit(sessionId, target, parts.text, anchor);
-            else openDelete(sessionId, target, parts.text, anchor);
+            else openDelete(sessionId, target, anchor);
           };
           return h('div', { className: 'dmr-row' },
             renderFactorySlot('conversation.chat.user.content', { content, loadImage, facts, interactive: true }),
@@ -771,7 +751,7 @@ window.__ModuleLoader__.load({
           const openFrom = (event) => {
             const anchor = event?.currentTarget ?? null;
             if (isOpenFor('delete', sessionId, target)) { close(); return; }
-            openDelete(sessionId, target, text, anchor);
+            openDelete(sessionId, target, anchor);
           };
           return h('div', { className: 'dmr-row', role: 'group', 'aria-label': t('commandInput'), 'data-command-input': '' },
             renderFactorySlot('conversation.chat.user.content', { content, loadImage, facts, interactive: false }),

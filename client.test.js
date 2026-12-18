@@ -373,10 +373,7 @@ const execute = calls.filter((call) => call[0] === 'host.call' && call[2] === 'e
 assert.deepEqual(execute[3], { sessionId: 'session-1', seq: 7, action: 'delete', text: '', rewindFiles: false, clientTimeZone: timeZone });
 await tick();
 assert.deepEqual(calls.filter((call) => call[0] === 'openSession').at(-1), ['openSession', 'child-1']);
-const openedAt2 = calls.findLastIndex((call) => call[0] === 'openSession');
-assert.equal(calls[openedAt2 + 1][0], 'draft', 'the message text is seeded right after the replacement opens');
-assert.deepEqual(draftCalls.at(-1), ['child-1', { prompt: 'hello', whenDraftExists: 'replace' }],
-  'a rollback puts the removed message back into the composer draft');
+assert.equal(draftCalls.length, 0, 'a rollback leaves the message out of the composer draft');
 
 // --- rollback asks the same question, so it renders the same tick -----------
 inspectResult = { files: ['test.txt'], incomplete: false, unfinished: false };
@@ -523,7 +520,7 @@ await tick();
 const commandExecute = calls.filter((call) => call[0] === 'host.call' && call[2] === 'execute').at(-1);
 assert.deepEqual(commandExecute[3], { sessionId: 'session-1', commandId: 'cmd-goal-1', action: 'delete', text: '', rewindFiles: false, clientTimeZone: timeZone },
   'the command cut travels by command id');
-assert.deepEqual(draftCalls.at(-1), ['child-1', { prompt: '/goal ship the cover', whenDraftExists: 'replace' }], 'the command line returns to the composer');
+assert.equal(draftCalls.length, 0, 'rolling back a command leaves the command line out of the composer draft');
 await new Promise((resolve) => setTimeout(resolve, 400));
 
 // --- placement: below the button, flipped when needed, always on screen -----
