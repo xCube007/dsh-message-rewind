@@ -16,7 +16,7 @@
 [![npm package](https://img.shields.io/npm/v/dsh-message-rewind.svg?label=npm%20package&color=brightgreen)](https://www.npmjs.com/package/dsh-message-rewind)
 [![npm 下载量](https://img.shields.io/npm/dt/dsh-message-rewind.svg?label=npm%20%E4%B8%8B%E8%BD%BD%E9%87%8F&color=orange)](https://www.npmjs.com/package/dsh-message-rewind)
 [![DSH Web Plugin](https://img.shields.io/badge/DSH%20Web-Plugin-0f766e.svg)](#%E5%AE%89%E8%A3%85)
-[![DSH 支持至 0.3.0-rc.3](https://img.shields.io/badge/DSH-%E6%94%AF%E6%8C%81%E8%87%B3%200.3.0--rc.3-2563eb.svg)](#%E5%AE%89%E8%A3%85)
+[![DSH 支持至 0.3.0-rc.4](https://img.shields.io/badge/DSH-%E6%94%AF%E6%8C%81%E8%87%B3%200.3.0--rc.4-2563eb.svg)](#%E5%AE%89%E8%A3%85)
 
 </div>
 
@@ -70,7 +70,7 @@
 
 ## 安装
 
-需要 DSH 0.2.2-rc.1 及以上（0.2.x–0.3.x），Node.js ≥ 20；已在 0.2.2-rc.1、0.2.2-rc.3 上实测跑通，新的 `/api` Fetch 路由传输在 0.2.2-rc.5、0.2.3-alpha.4 上复核通过，接口面在 0.3.0-rc.1、0.3.0-rc.2、0.3.0-rc.3 上逐项复核（rc.1→rc.2 的升级说明只有 CUA 构建清理一条；rc.2→rc.3 的升级说明只涉及 chat 预设工具与工作目录提示、CUA 默认开关及构建清理，插件涉及的接口面无变化，插件未改代码）。宿主启动时会按 `engines.dsh` 校验，低于该版本会拒绝加载。
+需要 DSH 0.2.2-rc.1 及以上（0.2.x–0.3.x），Node.js ≥ 20；已在 0.2.2-rc.1、0.2.2-rc.3 上实测跑通，新的 `/api` Fetch 路由传输在 0.2.2-rc.5、0.2.3-alpha.4 上复核通过，接口面在 0.3.0-rc.1、0.3.0-rc.2、0.3.0-rc.3、0.3.0-rc.4 上逐项复核（rc.1→rc.2 的升级说明只有 CUA 构建清理一条；rc.2→rc.3 的升级说明只涉及 chat 预设工具与工作目录提示、CUA 默认开关及构建清理；rc.3→rc.4 没有升级指南条目，只有 bash 参数校验、终端工具卡与 CUA 原生二进制等本插件未使用的改动；插件涉及的接口面无变化，插件未改代码）。宿主启动时会按 `engines.dsh` 校验，低于该版本会拒绝加载。
 
 ### 从 npm 安装（推荐）
 
