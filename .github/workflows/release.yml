@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
   release:
@@ -28,6 +29,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          registry-url: https://registry.npmjs.org
       - run: npm test
       - name: pack both release tarballs
         run: |
@@ -52,4 +54,12 @@ jobs:
           else
             gh release create "$TAG" --title "dsh-message-rewind $TAG" --notes-file release-notes.md \
               "dsh-message-rewind-${version}.tgz" dsh-message-rewind.tgz
+          fi
+      - name: publish to npm
+        run: |
+          version="${TAG#v}"
+          if npm view "dsh-message-rewind@${version}" version >/dev/null 2>&1; then
+            echo "dsh-message-rewind@${version} is already published; skipping."
+          else
+            npm publish --access public --tag latest
           fi

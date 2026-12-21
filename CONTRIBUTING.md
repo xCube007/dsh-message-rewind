@@ -80,21 +80,13 @@ cordis.patch.yml    bundle patch
 - **置顶随新会话迁移**：`forkOrCreate` 拿到新 id 后、源会话被 purge 前，若源 id 在 `pinnedSessionIds` 里，用 `ctx.workspaceController.pinSession({ sessionId: childId })` 给新分支补图钉；该 API 会把 id prepend 到置顶最前，失败要吞掉（不能影响回滚）。手动排序位置存在客户端 localStorage（`dsh.workspace.view.v5`），Host 读不到，故不迁移，README 已注明。
 - **undo 失败保留 `file-restore-failed`**：catch 里抛带稳定 code 的 `userError`，客户端才会提示“部分文件需人工检查”，而不是退化成 `unknown` 的通用失败。
 
-## 发布到 npm
+## 发布新版
 
-发布前先确认 npm 的 `latest` 与即将发布的 `package.json` 版本不同，且 Release notes 对应本版 `package.json`。发布用 granular access token（Read and write + All packages + **Bypass 2FA**），token 存本机私有文件、不要进仓库；用临时 npmrc 传给 npm：
+推 `v*` tag 会触发 `.github/workflows/release.yml`：检出该 tag、跑 `npm test`、打包两份 tarball、从 annotated tag 读取描述创建或更新 GitHub Release，并发布到 npm。也可以在 Actions 里手动运行该 workflow（`workflow_dispatch`，填已有 tag）补发失败的步骤：`npm view` 发现该版本已存在时，工作流会跳过 npm 发布；GitHub Release 已存在时重写正文并用 `--clobber` 重传资产。
 
-```powershell
-$token = (Get-Content '<本机 token 文件>' -Raw).Trim()
-"//registry.npmjs.org/:_authToken=$token" | Set-Content "$env:TEMP\npm-publish.rc" -Encoding ascii
-npm whoami  --userconfig "$env:TEMP\npm-publish.rc"      # 必须返回 cube007
-npm publish --userconfig "$env:TEMP\npm-publish.rc"
-Remove-Item "$env:TEMP\npm-publish.rc" -Force
-```
+npm 发布使用 Trusted Publishing（OIDC），不在本机或仓库保存 npm Token。npm 包设置里的 Trusted Publisher 应指向 GitHub Actions、仓库 `xCube007/dsh-message-rewind`、工作流 `release.yml`，允许 `npm publish`；`release.yml` 里的 `id-token: write` 权限是必须的。新建的 Trusted Publisher 在首次成功发布前显示 Pending validation，需在两天内用该工作流发布一个新版本才会绑定为可用；过期只能删除并重建。
 
-⚠️ **staged publishing**：`npm publish` 可能返回 `PUT 202`，却照样打印 `+ pkg@version`、exit 0——这时版本只是 staged，registry 会先出现 `0.0.0-stage` 占位，真实版本 1–5 分钟后才写进 packument。**上线与否只看 registry**（`dist-tags` / `versions`），不看 CLI 输出。已 staged 时重试同一版本会得到 `409 Cannot publish over previously staged version`，而 `npm stage list` 通常为空（npm/cli#9889），只能再 bump 一个 patch 版本重发；被 staged 的版本号作废。`0.0.0-stage` 是 npm 的占位 stub，不要尝试 unpublish。
-
-发新版（GitHub Release 由推 tag 自动创建，见下）：
+发新版（GitHub Release 与 npm 均由 CI 发布）：
 
 ```bash
 npm version patch --no-git-tag-version   # 只改 package.json 版本号
@@ -102,12 +94,12 @@ npm test
 git add package.json && git commit -m "chore: release <version>"
 git tag -a v<version> -m "## 改动……"       # annotated tag 的描述就是 Release notes
 git push --follow-tags
-npm publish                               # 见上面的 staged publishing 说明
 ```
 
-打 GitHub Release：推 tag 会触发 `.github/workflows/release.yml`，自动跑测试、打包两份 tarball，并从 annotated tag 对象读取描述作为正文创建 Release。Release 已存在时改为重写正文并用 `--clobber` 重传资产；因此已发布的 Release 要改 notes 或补资产时，编辑 annotated tag 后在 Actions 里手动运行一次该 workflow（`workflow_dispatch`，填 tag）即可。Actions 不可用时手动兜底：
+推送后看 `release` 工作流；`npm publish` 成功不等于已经上线，以 `npm view dsh-message-rewind dist-tags` 确认 `latest` 指向新版本。已发布的版本不能再覆盖，必须发新的版本号。Actions 不可用时手动兜底（仍有 npm 的登录与二次验证步骤，且需先打好包）：
 
 ```bash
+npm publish
 gh release create v<version> --title "dsh-message-rewind v<version>" --notes-from-tag \
   dsh-message-rewind-<version>.tgz dsh-message-rewind.tgz
 ```
