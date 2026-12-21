@@ -11,6 +11,10 @@ window.__ModuleLoader__.load({
       'clock.md': '{m}月{d}日', 'clock.ymd': '{y}年{m}月{d}日',
       cancel: '取消', loading: '正在检查文件改动…', save: '保存并重发', deleteConfirm: '回滚', body: '消息内容',
       editTitle: '编辑消息', deleteTitle: '回滚这条消息？',
+      retry: '重新检查', close: '关闭', completed: '回滚已完成',
+      openFailed: '未能打开新会话，原会话已保留。请刷新会话列表查看新会话，无需重复回滚。',
+      cleanupFailed: '未能确认原会话已清理，请刷新会话列表查看。无需重复回滚。',
+      'error.stale-preview': '会话已变化，请重新检查并确认回滚范围。',
       editNote: '截断之后的对话，再按新内容重发。',
       deleteNote: '之后的对话会一起回滚，无法恢复。',
       filesCount: '已记录 {n} 处文件改动',
@@ -58,6 +62,10 @@ window.__ModuleLoader__.load({
       'clock.md': '{m}/{d}', 'clock.ymd': '{y}-{m}-{d}',
       cancel: 'Cancel', loading: 'Checking file changes…', save: 'Save and resend', deleteConfirm: 'Roll back', body: 'Message text',
       editTitle: 'Edit message', deleteTitle: 'Roll back this message?',
+      retry: 'Check again', close: 'Close', completed: 'Rollback complete',
+      openFailed: 'Could not open the new conversation. The original was kept. Refresh the conversation list instead of rolling back again.',
+      cleanupFailed: 'Could not confirm removal of the original conversation. Refresh the list instead of rolling back again.',
+      'error.stale-preview': 'The conversation changed. Check again and confirm the updated scope.',
       editNote: 'Cuts off later turns, then resends.',
       deleteNote: 'Following turns are rolled back too, for good.',
       filesCount: '{n} file changes recorded',
@@ -148,7 +156,7 @@ window.__ModuleLoader__.load({
       .dmr-check input{flex:0 0 auto;width:16px;height:16px;margin:0;accent-color:var(--dsw-alias-state-error-primary);cursor:pointer}
       .dmr-check input:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
       .dmr-warning{margin:8px 0 0;font-size:12px;line-height:17px;color:var(--dsw-alias-state-warn-primary)}
-      .dmr-error{margin:8px 0 0;font-size:12px;line-height:17px;color:var(--dsw-alias-state-error-primary);overflow-wrap:anywhere}
+      .dmr-error{margin:0 0 8px;font-size:12px;line-height:17px;color:var(--dsw-alias-state-error-primary);overflow-wrap:anywhere;white-space:pre-wrap}
       .dmr-hint{display:flex;align-items:center;gap:6px;margin:8px 0 0;font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary)}
       .dmr-spinner{width:11px;height:11px;flex:0 0 auto;border:1.5px solid var(--dsw-alias-border-l4);border-top-color:var(--dsw-alias-label-tertiary);border-radius:50%;animation:dmr-spin .8s linear infinite}
       @keyframes dmr-spin{to{transform:rotate(360deg)}}
@@ -328,7 +336,7 @@ window.__ModuleLoader__.load({
           'data-ready': layout === null ? undefined : '',
           style: layout === null ? undefined : { top: `${layout.top}px`, left: `${layout.left}px` },
         },
-        h('span', { className: 'dmr-arrow', 'aria-hidden': 'true', style: layout === null ? undefined : { left: `${layout.arrow}px` } }),
+        anchor && h('span', { className: 'dmr-arrow', 'aria-hidden': 'true', style: layout === null ? undefined : { left: `${layout.arrow}px` } }),
         h('div', { className: 'dmr-head' },
           h('h2', { className: 'dmr-title' }, title),
           note ? h('p', { className: 'dmr-note' }, note) : null),
@@ -372,7 +380,7 @@ window.__ModuleLoader__.load({
           if (typeof code === 'string') {
             const key = `error.${code}`;
             const translated = t(key);
-            if (translated !== key) return translated;
+            if (translated !== key) return [translated, ...(error.files ?? [])].join('\n');
           }
           return error instanceof Error ? error.message : String(error);
         };
@@ -395,8 +403,10 @@ window.__ModuleLoader__.load({
           if (!result || result.ok !== true) {
             const error = new Error(result?.error?.message ?? t('failed'));
             if (typeof result?.error?.details?.rewindCode === 'string') error.rewindCode = result.error.details.rewindCode;
+            if (Array.isArray(result?.error?.details?.files)) error.files = result.error.details.files.filter((file) => typeof file === 'string');
             throw error;
           }
+          if (endpoint === 'inspect' && !Number.isSafeInteger(result.value?.lastSeq)) throw new Error(t('failed'));
           return result.value;
         };
 
@@ -418,6 +428,7 @@ window.__ModuleLoader__.load({
         const publish = (next) => { current = next; for (const listener of listeners) listener(); };
         const subscribe = (listener) => { listeners.add(listener); return () => listeners.delete(listener); };
         const getSnapshot = () => current;
+        const revealError = (node) => { if (node) node.parentElement.scrollTop = 0; };
         // Loading is the only cancellable busy phase: an execute that already
         // reached the Host cannot be safely abandoned from the Client.
         const writing = () => current !== null && current.busy && current.phase !== 'loading';
@@ -452,7 +463,7 @@ window.__ModuleLoader__.load({
 
         async function execute(rewindFiles) {
           const request = current;
-          if (!request || request.busy) return;
+          if (!request?.details || request.busy || request.checking || request.details.unfinished) return;
           const token = request.token;
           patchIf(token, { busy: true, error: null });
           try {
@@ -465,6 +476,7 @@ window.__ModuleLoader__.load({
               sessionId: request.sessionId,
               seq: request.seq,
               commandId: request.commandId,
+              lastSeq: request.details.lastSeq,
               action: request.kind,
               text: request.kind === 'edit' ? request.text : '',
               rewindFiles,
@@ -472,7 +484,6 @@ window.__ModuleLoader__.load({
             });
             if (current?.token !== token) return;
             if (!result || typeof result.sessionId !== 'string') throw new Error(t('failed'));
-            publish(null);
             // Navigate first so the source's client reference is released, then let
             // the host retire its log: the sidebar keeps exactly one conversation.
             try {
@@ -480,20 +491,24 @@ window.__ModuleLoader__.load({
             } catch (error) {
               // The rollback happened; never retire the source the UI still shows.
               console.warn('[message-rewind] the new conversation could not be opened:', error instanceof Error ? error.message : String(error));
+              publish({ instance: ++opens, phase: 'completed', notice: 'openFailed' });
               return;
             }
+            publish(null);
             const source = result.sourceSessionId;
-            if (typeof source === 'string' && source !== result.sessionId) {
-              Promise.resolve()
-                .then(() => new Promise((resolveDelay) => window.setTimeout(resolveDelay, 200)))
-                .then(() => remote('purge', { sessionId: source }, typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(REQUEST_TIMEOUT) : undefined))
-                .then((outcome) => {
-                  if (!outcome || outcome.removed !== true) console.warn('[message-rewind] source session not fully removed:', outcome?.message ?? 'log not deleted');
-                })
-                .catch((error) => { console.warn('[message-rewind] purge failed:', error instanceof Error ? error.message : String(error)); });
+            try {
+              if (source !== request.sessionId || source === result.sessionId || !result.purgeToken) throw new Error('invalid cleanup response');
+              await new Promise((resolveDelay) => window.setTimeout(resolveDelay, 200));
+              const outcome = await remote('purge', { sessionId: source, childId: result.sessionId, purgeToken: result.purgeToken },
+                typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(REQUEST_TIMEOUT) : undefined);
+              if (!outcome?.removed) throw new Error(outcome?.message ?? 'log not deleted');
+            } catch (error) {
+              console.warn('[message-rewind] purge failed:', error instanceof Error ? error.message : String(error));
+              if (!current && opens === request.instance) publish({ instance: ++opens, phase: 'completed', notice: 'cleanupFailed' });
             }
           } catch (error) {
-            patchIf(token, { busy: false, error: errorText(error) });
+            const stale = error?.rewindCode === 'stale-preview' || error?.rewindCode === 'open-turn';
+            patchIf(token, { busy: false, error: errorText(error), ...(stale ? { details: null } : {}) });
           }
         }
 
@@ -574,6 +589,10 @@ window.__ModuleLoader__.load({
           // popover reopened for the same message starts from the message text.
           const [draft, setDraft] = React.useState(null);
           if (!dialog) return null;
+          if (dialog.phase === 'completed') return h(Popover, {
+            key: dialog.instance, kind: 'delete', title: t('completed'), onClose: close,
+            footer: h('div', { className: 'dmr-footer' }, h('button', { className: 'dmr-button', type: 'button', onClick: close }, t('close'))),
+          }, h('p', { className: 'dmr-warning', role: 'alert' }, t(dialog.notice)));
           const text = draft !== null && draft.instance === dialog.instance ? draft.text : dialog.text;
           const editing = dialog.kind === 'edit';
           const phase = dialog.phase;
@@ -617,23 +636,21 @@ window.__ModuleLoader__.load({
               dialog.checking ? spinnerLine : null,
               fileSection)
             : phase === 'loading' ? spinnerLine : fileSection;
-          const primary = phase === 'edit'
-            ? h('button', {
-              className: 'dmr-button dmr-primary',
-              type: 'button',
-              disabled: dialog.busy || dialog.checking || text.trim() === '' || blocked,
-              onClick: () => {
-                patchIf(dialog.token, { text });
-                if (details === null) { void inspectEdit(current); return; }
-                void execute(canRollback && selected);
-              },
-            }, t('save'))
-            : h('button', {
-              className: 'dmr-button dmr-primary',
-              type: 'button',
-              disabled: dialog.busy || blocked,
-              onClick: () => void execute(canRollback && selected),
-            }, t('deleteConfirm'));
+          const retry = details === null && !dialog.busy && !dialog.checking;
+          const primary = h('button', {
+            className: 'dmr-button dmr-primary', type: 'button',
+            disabled: Boolean(dialog.busy || dialog.checking || blocked || (editing && !retry && text.trim() === '')),
+            onClick: () => {
+              if (current?.token !== dialog.token || current.busy || current.checking) return;
+              if (details === null) {
+                if (editing) void inspectEdit(current);
+                else void check();
+                return;
+              }
+              if (editing) patchIf(dialog.token, { text });
+              void execute(canRollback && selected);
+            },
+          }, t(retry ? 'retry' : editing ? 'save' : 'deleteConfirm'));
           return h(Popover, {
             // Remount per open so the anchor/measurement effect always belongs
             // to the button that is currently being pointed at.
@@ -649,10 +666,10 @@ window.__ModuleLoader__.load({
               primary),
           },
           h(React.Fragment, null,
+            dialog.error && h('p', { className: 'dmr-error', role: 'alert', ref: revealError }, dialog.error),
             content,
             blocked && h('p', { className: 'dmr-warning', role: 'status' }, t('running')),
-            (details?.queued ?? 0) > 0 && h('p', { className: 'dmr-warning', role: 'status' }, t('queued')),
-            dialog.error && h('p', { className: 'dmr-error', role: 'alert' }, dialog.error)));
+            (details?.queued ?? 0) > 0 && h('p', { className: 'dmr-warning', role: 'status' }, t('queued'))));
         }
 
         function UserActions({ node, sessionId, renderFactorySlot, loadImage, useSession }) {

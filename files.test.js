@@ -168,6 +168,30 @@ await check('undo restores the pre-rewind state', async () => {
   assert.equal(await fsp.readFile(abs(editedName), 'utf8'), 'zero\none\nTWO\n');
 });
 
+// A save during planning or after a successful rewind must survive both directions.
+for (const [kind, diff, initial] of [
+  ['modify', editedDiff, 'zero\none\nTWO\n'], ['remove', createdDiff, 'abc'], ['recreate', deletedDiff, null],
+]) {
+  const name = `race-${kind}.txt`;
+  const makePlan = async () => {
+    if (initial === null) await fsp.rm(abs(name), { force: true });
+    else await fsp.writeFile(abs(name), initial);
+    return planRewind(async () => diff, recordsFor([{ seq: 30, files: [{ path: name, display: name }] }]));
+  };
+  await check(`${kind} refuses a save after planning`, async () => {
+    const targets = await makePlan();
+    await fsp.writeFile(abs(name), 'manual save');
+    await assert.rejects(applyRewind(targets), { rewindCode: 'file-changed', files: [name] });
+    assert.equal(await readExists(name), 'manual save');
+  });
+  await check(`undo of ${kind} preserves a later save`, async () => {
+    const applied = await applyRewind(await makePlan());
+    await fsp.writeFile(abs(name), 'manual save');
+    await assert.rejects(applied.undo(), { rewindCode: 'file-restore-failed', files: [name] });
+    assert.equal(await readExists(name), 'manual save');
+  });
+}
+
 // --- a write failure while preparing the replacement leaves the target intact --
 await check('a failed atomic replacement restores earlier targets and leaves the current one intact', async () => {
   const firstName = 'atomic-a.txt';

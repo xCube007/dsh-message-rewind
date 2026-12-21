@@ -209,9 +209,11 @@ await check('an oversized body without a declared length is still refused', asyn
 });
 
 await check('execute binds the replacement to the source workspace', async () => {
-  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, action: 'edit', text: 'edited', rewindFiles: false, clientTimeZone: 'Asia/Tokyo' });
+  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, lastSeq: 2, action: 'edit', text: 'edited', rewindFiles: false, clientTimeZone: 'Asia/Tokyo' });
   assert.equal(envelope.result.ok, true);
-  assert.deepEqual(envelope.result.value, { sessionId: 'session-child', restored: 0, sourceSessionId: 'session-source' });
+  const { purgeToken, ...result } = envelope.result.value;
+  assert.ok(purgeToken);
+  assert.deepEqual(result, { sessionId: 'session-child', restored: 0, sourceSessionId: 'session-source' });
   assert.deepEqual(routeCalls.filter((call) => call[0] === 'create').at(-1)[1], { workspaceId: 'ws-1', agentPreset: 'preset-a' });
   assert.equal(promptCalls.at(-1).clientTimeZone, 'Asia/Tokyo', 'the resent prompt keeps the browser time zone');
   assert.equal(promptCalls.at(-1).sessionId, 'session-child', 'the prompt goes to the branch, not the source');
@@ -249,7 +251,7 @@ await check('execute clears the fork-inherited inbox before prompting the replac
   apply(context);
   const inspected = await rpc('inspect', { sessionId: 'session-source', seq: 6 });
   assert.equal(inspected.envelope.result.value.queued, 1, 'the still-pending follow-up is reported');
-  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 6, action: 'edit', text: 'edited', rewindFiles: false });
+  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 6, lastSeq: inspected.envelope.result.value.lastSeq, action: 'edit', text: 'edited', rewindFiles: false });
   assert.equal(envelope.result.ok, true);
   assert.deepEqual(clearCalls, [{ sessionId: 'session-child', itemId: 'queued-1', action: { kind: 'remove' } }]);
   assert.deepEqual(order, ['fork', 'clear', 'prompt'], 'inherited work is removed before the replacement is queued');
@@ -269,7 +271,7 @@ await check('a pinned source carries its pin to the replacement', async () => {
     },
   });
   apply(context);
-  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: false });
+  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, lastSeq: 2, action: 'delete', rewindFiles: false });
   assert.equal(envelope.result.ok, true);
   assert.deepEqual(pinned, ['session-child'], 'the replacement carries the source pin');
 });
@@ -283,7 +285,7 @@ await check('an unpinned source leaves the replacement unpinned', async () => {
     },
   });
   apply(context);
-  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: false });
+  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, lastSeq: 2, action: 'delete', rewindFiles: false });
   assert.equal(envelope.result.ok, true);
   assert.deepEqual(pinned, [], 'no pin is invented for an unpinned source');
 });
@@ -315,7 +317,7 @@ for (const [label, summary, files] of incompleteSummaries) {
     const inspected = await rpc('inspect', { sessionId: 'session-source', seq: 1 });
     assert.deepEqual(inspected.envelope.result.value.files, files);
     assert.equal(inspected.envelope.result.value.incomplete, true);
-    const refused = await rpc('execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: true });
+    const refused = await rpc('execute', { sessionId: 'session-source', seq: 1, lastSeq: inspected.envelope.result.value.lastSeq, action: 'delete', rewindFiles: true });
     assert.equal(refused.envelope.result.ok, false);
     assert.equal(refused.envelope.result.error.details.rewindCode, 'incomplete-snapshot');
   });
@@ -362,9 +364,10 @@ await check('an oversized text comparison is reported as its own code', async ()
     },
   });
   apply(context);
-  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: true });
+  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, lastSeq: 3, action: 'delete', rewindFiles: true });
   assert.equal(envelope.result.ok, false);
   assert.equal(envelope.result.error.details.rewindCode, 'oversized-file');
+  assert.deepEqual(envelope.result.error.details.files, ['big.txt']);
 });
 
 await check('an open turn is refused with a localizable code', async () => {
@@ -411,9 +414,10 @@ await check('a built-in command bubble cuts at its durable run', async () => {
   const inspected = await rpc('inspect', { sessionId: 'session-source', commandId: 'cmd-goal-1' });
   assert.equal(inspected.envelope.result.ok, true);
   assert.equal(inspected.envelope.result.value.unfinished, false, 'the finished turns leave no open turn');
-  const { envelope } = await rpc('execute', { sessionId: 'session-source', commandId: 'cmd-goal-1', action: 'delete', rewindFiles: false });
+  const { envelope } = await rpc('execute', { sessionId: 'session-source', commandId: 'cmd-goal-1', lastSeq: inspected.envelope.result.value.lastSeq, action: 'delete', rewindFiles: false });
   assert.equal(envelope.result.ok, true);
-  assert.deepEqual(envelope.result.value, { sessionId: 'session-child', restored: 0, sourceSessionId: 'session-source' });
+  assert.equal(envelope.result.value.sessionId, 'session-child');
+  assert.ok(envelope.result.value.purgeToken);
 });
 
 await check('a command cut refuses edit before forking', async () => {
@@ -426,7 +430,7 @@ await check('a command cut refuses edit before forking', async () => {
     },
   });
   apply(context);
-  const { envelope } = await rpc('execute', { sessionId: 'session-source', commandId: 'cmd-goal-1', action: 'edit', text: '/goal other', rewindFiles: false });
+  const { envelope } = await rpc('execute', { sessionId: 'session-source', commandId: 'cmd-goal-1', lastSeq: 9, action: 'edit', text: '/goal other', rewindFiles: false });
   assert.equal(envelope.result.ok, false);
   assert.equal(envelope.result.error.details.rewindCode, 'command-not-editable');
   assert.equal(forks, 0, 'the refused edit created no branch');
@@ -479,7 +483,7 @@ await check('a rejected edit retires the branch it created', async () => {
     },
   });
   apply(context);
-  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, action: 'edit', text: 'edited', rewindFiles: false });
+  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, lastSeq: 2, action: 'edit', text: 'edited', rewindFiles: false });
   assert.equal(envelope.result.ok, false);
   assert.match(envelope.result.error.message, /prompt rejected/);
   assert.deepEqual(detached, ['session-child'], 'the rejected branch was retired');
@@ -522,9 +526,10 @@ await check('a failed undo keeps the file-restore-failed code', async () => {
   });
   apply(context);
   try {
-    const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, action: 'delete', rewindFiles: true });
+    const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, lastSeq: 3, action: 'delete', rewindFiles: true });
     assert.equal(envelope.result.ok, false);
     assert.equal(envelope.result.error.details.rewindCode, 'file-restore-failed');
+    assert.deepEqual(envelope.result.error.details.files, ['undo.txt']);
     assert.match(envelope.result.error.message, /fork failed/);
     assert.match(envelope.result.error.message, /人工检查/);
   } finally {
@@ -533,7 +538,7 @@ await check('a failed undo keeps the file-restore-failed code', async () => {
 });
 
 const makePurgeContext = (sessionId, calls, options = {}) => {
-  let live = options.live === false ? undefined : { id: sessionId };
+  let live = options.live === false ? undefined : { id: sessionId, seq: 3 };
   const registry = {
     archivedSessionIds: options.archived === true ? [sessionId] : [],
     list: () => [{
@@ -543,11 +548,18 @@ const makePurgeContext = (sessionId, calls, options = {}) => {
     }],
   };
   return makeContext({
+    sessionQuery: {
+      readSession: async (id) => {
+        if (id === 'session-child' && options.missingChild) throw Object.assign(new Error('missing'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' });
+        const events = id === sessionId ? summaryEvents.slice(0, 2).concat({ type: 'turn/end', seq: 2 }, options.extra ?? []) : [];
+        return { session: { id }, events };
+      },
+    },
     get: (name) => {
       if (name === 'sessions') {
         return {
           get: (id) => (id === sessionId ? live : undefined),
-          flush: async () => { calls.push('flush'); },
+          flush: async () => { calls.push('flush'); if (options.resumeDuringFlush) live.seq++; },
           liveEntryFor: () => live,
           detachEntered: () => {
             calls.push('detach');
@@ -578,18 +590,134 @@ const makeSessionDir = async (sessionId) => {
   return directory;
 };
 
+const authorizePurge = async (sessionId) => {
+  const { envelope } = await rpc('execute', { sessionId, seq: 1, lastSeq: 2, action: 'delete' });
+  assert.equal(envelope.result.ok, true);
+  const { sessionId: childId, purgeToken } = envelope.result.value;
+  return { sessionId, childId, purgeToken };
+};
+
+await check('a missing or stale preview cannot roll back a newly completed turn', async () => {
+  const options = {};
+  const request = { sessionId: 'session-preview', seq: 1, action: 'delete', rewindFiles: true };
+  apply(makePurgeContext(request.sessionId, [], options));
+  const { lastSeq } = (await rpc('inspect', request)).envelope.result.value;
+  assert.equal(lastSeq, 2);
+  options.extra = [{ seq: 3, type: 'turn/start' }, { seq: 4, type: 'workspace/changes' }, { seq: 5, type: 'turn/end' }];
+  for (const value of [undefined, lastSeq]) {
+    const { envelope } = await rpc('execute', { ...request, lastSeq: value });
+    assert.equal(envelope.result.error.details.rewindCode, 'stale-preview');
+  }
+});
+
+await check('purge requires a fresh ticket bound to both sessions', async () => {
+  const sessionId = 'session-guard';
+  const directory = await makeSessionDir(sessionId);
+  const calls = [];
+  apply(makePurgeContext(sessionId, calls));
+  const request = await authorizePurge(sessionId);
+  for (const change of [{ purgeToken: undefined }, { purgeToken: 'invalid' }, { sessionId: 'session-other' }, { childId: 'session-other' }]) {
+    const { envelope } = await rpc('purge', { ...request, ...change });
+    assert.equal(envelope.result.error.details.rewindCode, 'invalid-purge');
+  }
+  const now = Date.now;
+  try {
+    Date.now = () => now() + 120_000;
+    assert.equal((await rpc('purge', request)).envelope.result.error.details.rewindCode, 'invalid-purge');
+  } finally { Date.now = now; }
+  assert.deepEqual(calls, []);
+  assert.ok(await fsp.stat(directory));
+});
+
+for (const [reason, change, code] of [
+  ['new work', { extra: [{ seq: 3, type: 'turn/start' }] }, 'stale-preview'],
+  ['new completed turn', { extra: [{ seq: 3, type: 'turn/start' }, { seq: 4, type: 'turn/end' }] }, 'stale-preview'],
+  ['lost child', { missingChild: true }, 'missing-session'],
+  ['live append during flush', { resumeDuringFlush: true }, 'stale-preview'],
+]) {
+  await check(`purge preserves the source on ${reason}`, async () => {
+    const sessionId = 'session-preserve';
+    const directory = await makeSessionDir(sessionId);
+    const calls = [];
+    const options = {};
+    apply(makePurgeContext(sessionId, calls, options));
+    const request = await authorizePurge(sessionId);
+    Object.assign(options, change);
+    assert.equal((await rpc('purge', request)).envelope.result.error.details.rewindCode, code);
+    assert.ok(await fsp.stat(directory));
+    assert.ok(calls.every((call) => call === 'flush'));
+    assert.equal((await rpc('purge', request)).envelope.result.error.details.rewindCode, 'invalid-purge');
+  });
+}
+
+await check('a session change while writing files triggers compensation before forking', async () => {
+  const file = join(testHome, 'during-write.txt');
+  await fsp.writeFile(file, 'after\n');
+  const context = contextWithSummary({ cwd: testHome, files: [{ path: 'during-write.txt', display: 'during-write.txt' }], total: 1 });
+  context.workspaceChanges.diff = async () => ({ kind: 'text', before: true, after: true, hunks: [{ newStart: 1, lines: ['-before', '+after'] }] });
+  const read = context.sessionQuery.readSession;
+  context.sessionQuery.readSession = async () => {
+    const snapshot = await read();
+    if (await fsp.readFile(file, 'utf8') === 'before\n') {
+      snapshot.events = [...snapshot.events, { seq: 4, type: 'turn/start' }];
+    }
+    return snapshot;
+  };
+  apply(context);
+  const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, lastSeq: 3, action: 'delete', rewindFiles: true });
+  assert.equal(envelope.result.error.details.rewindCode, 'stale-preview');
+  assert.equal(await fsp.readFile(file, 'utf8'), 'after\n');
+});
+
+await check('file reservations span a failed fork and its undo across sessions', async () => {
+  const path = join(testHome, 'shared.txt');
+  await fsp.writeFile(path, 'after\n');
+  const context = contextWithSummary({ cwd: testHome, files: [{ path: 'shared.txt', display: 'shared.txt' }], total: 1 });
+  const order = [];
+  context.workspaceChanges.diff = async (id) => {
+    order.push(id);
+    return { kind: 'text', before: true, after: true, hunks: [{ newStart: 1, lines: ['-before', '+after'] }] };
+  };
+  let release;
+  const wait = new Promise((resolve) => { release = resolve; });
+  let entered;
+  const started = new Promise((resolve) => { entered = resolve; });
+  context.sessionController.create = async () => {
+    if (order[0] === 'session-first' && order.length === 1) {
+      entered();
+      await wait;
+      order.push('failed');
+      throw new Error('fork failed');
+    }
+    return { sessionId: 'session-replacement' };
+  };
+  apply(context);
+  const run = (sessionId) => rpc('execute', { sessionId, seq: 1, lastSeq: 3, action: 'delete', rewindFiles: true });
+  const first = run('session-first');
+  await Promise.race([started, first.then(() => assert.fail('first fork did not start'))]);
+  const second = run('session-second');
+  await new Promise((resolve) => setImmediate(resolve));
+  release();
+  assert.equal((await first).envelope.result.ok, false);
+  assert.equal((await second).envelope.result.ok, true);
+  assert.deepEqual(order, ['session-first', 'failed', 'session-second']);
+  assert.equal(await fsp.readFile(path, 'utf8'), 'before\n');
+});
+
 await check('purge deletes a live source session directly, without archiving', async () => {
   const sessionId = 'session-11111111-1111-1111-1111-111111111111';
   const directory = await makeSessionDir(sessionId);
   const calls = [];
   apply(makePurgeContext(sessionId, calls));
-  const { envelope } = await rpc('purge', { sessionId });
+  const request = await authorizePurge(sessionId);
+  const { envelope } = await rpc('purge', request);
   assert.equal(envelope.result.ok, true);
   assert.equal(envelope.result.value.removed, true);
+  assert.equal((await rpc('purge', request)).envelope.result.error.details.rewindCode, 'invalid-purge');
   assert.equal(await fsp.stat(directory).catch(() => undefined), undefined);
   assert.ok(calls.includes('flush'), 'the live session was flushed before deletion');
   assert.ok(calls.includes('detach'), 'the live session was detached');
-  assert.ok(calls.some((call) => call[0] === 'parallel' && call[1] === 'workspace/session-stop'), 'queued work was stopped');
+  assert.ok(!calls.some((call) => call[0] === 'parallel'), 'source cleanup never stops new work');
   assert.ok(calls.some((call) => call[0] === 'workspace' && call[1] === sessionId), 'workspace accounting was dropped');
   assert.ok(calls.some((call) => call[0] === 'cache' && call[1] === sessionId), 'the projection cache was dropped');
   assert.equal(calls.includes('archive'), false, 'the source was not archived');
@@ -600,7 +728,7 @@ await check('purge keeps the log and archives when a live session cannot be deta
   const directory = await makeSessionDir(sessionId);
   const calls = [];
   apply(makePurgeContext(sessionId, calls, { failDetach: true }));
-  const { envelope } = await rpc('purge', { sessionId });
+  const { envelope } = await rpc('purge', await authorizePurge(sessionId));
   assert.equal(envelope.result.value.removed, false);
   assert.equal(envelope.result.value.archivedOnly, true);
   assert.ok(calls.includes('archive'), 'the undetachable session was archived instead');
@@ -612,7 +740,7 @@ await check('purge removes a cold session row and its archived flag', async () =
   const directory = await makeSessionDir(sessionId);
   const calls = [];
   apply(makePurgeContext(sessionId, calls, { live: false, archived: true }));
-  const { envelope } = await rpc('purge', { sessionId });
+  const { envelope } = await rpc('purge', await authorizePurge(sessionId));
   assert.equal(envelope.result.value.removed, true);
   assert.equal(await fsp.stat(directory).catch(() => undefined), undefined);
   assert.ok(calls.some((call) => call[0] === 'emit' && call[1] === 'api-session/removed'), 'the client row was removed');
@@ -620,8 +748,9 @@ await check('purge removes a cold session row and its archived flag', async () =
 });
 
 await check('purge reports a missing log directory honestly', async () => {
-  apply(makeContext());
-  const { envelope } = await rpc('purge', { sessionId: 'session-11111111-2222-3333-4444-555555555555' });
+  const id = 'session-11111111-2222-3333-4444-555555555555';
+  apply(makePurgeContext(id, []));
+  const { envelope } = await rpc('purge', await authorizePurge(id));
   assert.equal(envelope.result.value.removed, false);
   assert.equal(envelope.result.value.archivedOnly, false);
   assert.equal(routeCalls.some((call) => call[0] === 'archive'), false, 'a missing log was not archived');

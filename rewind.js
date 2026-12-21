@@ -8,10 +8,11 @@
  * while the Host keeps a readable fallback message.
  * @param code - stable identifier the Client maps to a dictionary entry.
  * @param message - human-readable fallback text.
+ * @param files - affected display paths, preserved across translation.
  * @returns the tagged error.
  */
-export function userError(code, message) {
-  return Object.assign(new Error(message), { rewindCode: code });
+export function userError(code, message, files) {
+  return Object.assign(new Error(message), { rewindCode: code, files });
 }
 
 /**

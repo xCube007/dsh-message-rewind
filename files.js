@@ -68,8 +68,25 @@ export async function assertPathConfined(root, path, display) {
   }
 }
 
-/** Replace one text file through a same-directory temp file, never truncating the target in place. */
-async function writeTextAtomic(path, value) {
+async function checkState({ root, path, display }, expected) {
+  await assertPathConfined(root, path, display);
+  const current = await readFileState(path, display);
+  if (current.exists !== expected.exists || current.text !== expected.text) {
+    throw userError('file-changed', `${display} 在回滚期间发生变化，已停止覆盖。`);
+  }
+}
+
+/** Apply and compensation share the same conflict check, in opposite directions. */
+async function replaceState(target, expected, next) {
+  const { path, root, display } = target;
+  if (!next.exists) {
+    await checkState(target, expected);
+    await fsp.rm(path);
+    return;
+  }
+  await assertPathConfined(root, path, display);
+  await fsp.mkdir(dirname(path), { recursive: true });
+  await assertPathConfined(root, path, display);
   const temporary = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
   let mode;
   try {
@@ -78,16 +95,19 @@ async function writeTextAtomic(path, value) {
     if (error?.code !== 'ENOENT') throw error;
   }
   try {
-    await fsp.writeFile(temporary, value, {
+    await fsp.writeFile(temporary, next.text, {
       encoding: 'utf8',
       flag: 'wx',
       ...(mode === undefined ? {} : { mode }),
     });
     if (mode !== undefined) await fsp.chmod(temporary, mode).catch(() => {});
-    await fsp.rename(temporary, path);
-  } catch (error) {
+    // Check after staging, not before a potentially slow write. A new file
+    // must never replace a file that appeared even after this final check.
+    await checkState(target, expected);
+    if (expected.exists) await fsp.rename(temporary, path);
+    else await fsp.link(temporary, path);
+  } finally {
     await fsp.rm(temporary, { force: true }).catch(() => {});
-    throw error;
   }
 }
 
@@ -170,25 +190,25 @@ export async function planRewind(readDiff, records) {
     for (let index = 0; index < summary.files.length; index += 1) {
       const file = summary.files[index];
       const path = resolve(root, file.path);
-      if (!insideRoot(root, path)) throw userError('path-escape', `${file.display} 不在该轮工作区内，未回滚任何文件。`);
+      if (!insideRoot(root, path)) throw userError('path-escape', `${file.display} 不在该轮工作区内，未回滚任何文件。`, [file.display]);
       if (!targets.has(path)) targets.set(path, { path, display: file.display, root, steps: [] });
       targets.get(path).steps.push({ seq, index });
     }
   }
   for (const target of targets.values()) {
-    await assertPathConfined(target.root, target.path, target.display);
-    target.actual = await readFileState(target.path, target.display);
-    let state = { ...target.actual };
-    // Newest change first: each diff expects the file as that turn left it.
-    for (let index = target.steps.length - 1; index >= 0; index -= 1) {
-      const step = target.steps[index];
-      try {
+    try {
+      await assertPathConfined(target.root, target.path, target.display);
+      target.actual = await readFileState(target.path, target.display);
+      let state = { ...target.actual };
+      // Newest change first: each diff expects the file as that turn left it.
+      for (let index = target.steps.length - 1; index >= 0; index -= 1) {
+        const step = target.steps[index];
         state = invert(state, await readDiff(step.seq, step.index));
-      } catch (error) {
-        throw userError(error?.rewindCode ?? 'file-rewind', `${target.display}：${text(error)}`);
       }
+      target.original = state;
+    } catch (error) {
+      throw userError(error?.rewindCode ?? 'file-rewind', `${target.display}：${text(error)}`, [target.display]);
     }
-    target.original = state;
   }
   return targets;
 }
@@ -197,18 +217,15 @@ async function restoreTargets(done) {
   const failures = [];
   for (const target of [...done].reverse()) {
     try {
-      await assertPathConfined(target.root, target.path, target.display);
-      if (!target.actual.exists) await fsp.rm(target.path, { force: true });
-      else {
-        await fsp.mkdir(dirname(target.path), { recursive: true });
-        await assertPathConfined(target.root, target.path, target.display);
-        await writeTextAtomic(target.path, target.actual.text);
-      }
+      await replaceState(target, target.original, target.actual);
     } catch (restoreError) {
-      failures.push(`${target.display}：${text(restoreError)}`);
+      failures.push({ file: target.display, reason: text(restoreError) });
     }
   }
-  return failures;
+  if (failures.length) {
+    const reasons = failures.map(({ file, reason }) => `${file}：${reason}`).join('；');
+    throw userError('file-restore-failed', `文件未能恢复原状，请人工检查：${reasons}`, failures.map(({ file }) => file));
+  }
 }
 
 /**
@@ -218,29 +235,16 @@ async function restoreTargets(done) {
  */
 export async function applyRewind(targets) {
   const done = [];
-  try {
-    for (const target of targets.values()) {
-      if (target.original.exists) {
-        await assertPathConfined(target.root, target.path, target.display);
-        await fsp.mkdir(dirname(target.path), { recursive: true });
-        await assertPathConfined(target.root, target.path, target.display);
-        await writeTextAtomic(target.path, target.original.text);
-        done.push(target);
-      } else if (target.actual.exists) {
-        await assertPathConfined(target.root, target.path, target.display);
-        await fsp.rm(target.path);
-        done.push(target);
-      }
+  for (const target of targets.values()) {
+    if (!target.original.exists && !target.actual.exists) continue;
+    try {
+      await replaceState(target, target.actual, target.original);
+      done.push(target);
+    } catch (error) {
+      await restoreTargets(done);
+      throw userError(error?.rewindCode ?? 'file-rewind', text(error), [target.display]);
     }
-  } catch (error) {
-    const failures = await restoreTargets(done);
-    if (failures.length) throw userError('file-restore-failed', `文件回滚中断，以下文件需人工检查：${failures.join('；')}`);
-    throw error;
   }
   for (const target of done) if (!target.original.exists) await pruneEmptyParents(target.path, target.root);
-  const undo = async () => {
-    const failures = await restoreTargets(done);
-    if (failures.length) throw userError('file-restore-failed', `文件未能恢复原状，请人工检查：${failures.join('；')}`);
-  };
-  return { written: done.length, undo };
+  return { written: done.length, undo: () => restoreTargets(done) };
 }

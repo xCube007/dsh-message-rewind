@@ -16,6 +16,7 @@ const ENDPOINTS = ['inspect', 'execute', 'purge'];
 /** Keep the old per-request budget even though the `/api` carrier allows more. */
 const MAX_BODY_BYTES = 1024 * 1024;
 const DIFF_TIMEOUT = 30_000;
+const PURGE_TTL = 60_000;
 
 /**
  * Resolve the Harness home the same way `dsh-home-paths` does: an explicit
@@ -124,9 +125,16 @@ async function insideGitWorkTree(cwd) {
 
 export function apply(ctx) {
   const chains = new Map();
-  const ordered = (sessionId, operation) => {
-    const result = (chains.get(sessionId) ?? Promise.resolve()).then(operation);
-    chains.set(sessionId, result.catch(() => {}));
+  const tickets = new Map();
+  // Reserve all keys together. A later operation can replace a tail while
+  // this one is running; only the last waiter releases that key.
+  const ordered = (keys, operation) => {
+    const result = Promise.all(keys.map((key) => chains.get(key))).then(operation);
+    const tail = result.catch(() => {});
+    for (const key of keys) chains.set(key, tail);
+    tail.then(() => {
+      for (const key of keys) if (chains.get(key) === tail) chains.delete(key);
+    });
     return result;
   };
 
@@ -156,7 +164,7 @@ export function apply(ctx) {
       if (error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') throw userError('missing-session', '找不到这个会话，它可能已被删除。');
       throw error;
     }
-    return { events: read.events, meta: { cwd: read.session.cwd, agentPreset: read.session.agentPreset } };
+    return { id: read.session.id, events: read.events, meta: { cwd: read.session.cwd, agentPreset: read.session.agentPreset } };
   }
 
   /**
@@ -228,11 +236,15 @@ export function apply(ctx) {
   }
 
   async function forkOrCreate(sessionId, boundary, meta) {
+    const replacementId = (id) => {
+      if (!validSessionId(id) || id === sessionId) throw userError('invalid-session', '未取得有效的新会话。');
+      return id;
+    };
     let childId;
     let inherited = [];
     if (boundary !== undefined) {
       const forked = await ctx.sessionController.fork({ sessionId, atSeq: boundary });
-      childId = forked.sessionId;
+      childId = replacementId(forked.sessionId);
       // A fork copies the source prefix as-is. When a prompt was queued during
       // the turn before the cut, its insertion precedes `turn/end` while its
       // later claim-removal sits after the next `turn/start`; the child would
@@ -266,7 +278,7 @@ export function apply(ctx) {
       else if (meta.cwd !== undefined) request.cwd = meta.cwd;
       if (meta.agentPreset !== undefined) request.agentPreset = meta.agentPreset;
       const created = await ctx.sessionController.create(request);
-      childId = created.sessionId;
+      childId = replacementId(created.sessionId);
     }
     // Pin the replacement before the client can open it and before `purge`
     // retires the source; the sidebar then shows it straight away.
@@ -279,7 +291,13 @@ export function apply(ctx) {
     const { files, incomplete } = describe(records);
     const cwd = inspection.meta.cwd;
     const git = cwd === undefined ? true : await insideGitWorkTree(cwd);
-    return { files, incomplete, unfinished: cut.hasOpenTurn, queued: pendingInbox(inspection.events).length, git };
+    return { files, incomplete, unfinished: cut.hasOpenTurn, queued: pendingInbox(inspection.events).length, git, lastSeq: inspection.events.at(-1).seq };
+  }
+
+  function checkVersion(events, lastSeq) {
+    if (!Number.isSafeInteger(lastSeq) || events.at(-1)?.seq !== lastSeq) {
+      throw userError('stale-preview', '会话已变化，请重新检查并确认回滚范围。');
+    }
   }
 
   async function execute(request) {
@@ -289,6 +307,7 @@ export function apply(ctx) {
     const withFiles = request?.rewindFiles === true;
     const { inspection, cut, records } = await load(sessionId, request);
     if (cut.hasOpenTurn) throw userError('open-turn', '请先停止当前运行，再编辑或回滚消息。');
+    checkVersion(inspection.events, request.lastSeq);
     // A command cannot be re-sent as a prompt: the Client sends no edit for it,
     // and a stale request must not turn `/goal ...` into a model-visible message.
     if (action === 'edit' && cut.command) throw userError('command-not-editable', '内置指令消息只能回滚，不能编辑重发。');
@@ -299,22 +318,31 @@ export function apply(ctx) {
       if (replacement === '') throw userError('empty-message', '消息不能为空。');
       content = [{ type: 'text', text: replacement }];
     }
-    let restored = 0;
-    let undo = null;
-    if (withFiles) {
-      if (describe(records).incomplete) throw userError('incomplete-snapshot', '部分文件改动快照不可用或记录不完整，只能回滚消息。');
-      if (records.some((record) => record.summary)) {
-        if (!inspection.meta.cwd) throw userError('no-workspace', '这个会话没有工作区，只能回滚消息。');
-        const targets = await plan(sessionId, records);
-        const applied = await applyRewind(targets);
-        undo = applied.undo;
-        restored = applied.written;
+    if (withFiles && describe(records).incomplete) throw userError('incomplete-snapshot', '部分文件改动快照不可用或记录不完整，只能回滚消息。');
+    const commit = (applied) => createReplacement(request, sessionId, inspection, cut, content, applied);
+    if (!withFiles || !records.length) return commit();
+    if (!inspection.meta.cwd) throw userError('no-workspace', '这个会话没有工作区，只能回滚消息。');
+    const paths = new Set();
+    for (const { summary } of records) {
+      for (const file of summary.files) {
+        const path = resolve(summary.cwd, file.path);
+        paths.add(`file:${process.platform === 'win32' ? path.toLowerCase() : path}`);
       }
     }
+    // Hold the file reservations through prompt acceptance or compensation.
+    return ordered([...paths], async () => {
+      const targets = await plan(sessionId, records);
+      checkVersion((await readInspection(sessionId)).events, request.lastSeq);
+      return commit(await applyRewind(targets));
+    });
+  }
+
+  async function createReplacement(request, sessionId, inspection, cut, content, applied) {
     let childId;
     try {
+      if (applied) checkVersion((await readInspection(sessionId)).events, request.lastSeq);
       childId = await forkOrCreate(sessionId, cut.boundary, { ...inspection.meta, events: inspection.events });
-      if (action === 'edit') {
+      if (request.action === 'edit') {
         await ctx.sessionController.prompt({
           requestId: randomUUID(),
           sessionId: childId,
@@ -328,11 +356,11 @@ export function apply(ctx) {
       // failure's stable code so the Client warns that files need manual
       // checking instead of collapsing it into the generic `unknown` text.
       let failure = error;
-      if (undo) {
+      if (applied) {
         try {
-          await undo();
+          await applied.undo();
         } catch (undoError) {
-          failure = userError('file-restore-failed', `${text(error)}；${text(undoError)}`);
+          failure = userError('file-restore-failed', `${text(error)}；${text(undoError)}`, undoError.files);
         }
       }
       // A rejected prompt leaves a branch nobody asked for; retire it so the
@@ -340,7 +368,22 @@ export function apply(ctx) {
       if (childId !== undefined) await purge(childId).catch(() => {});
       throw failure;
     }
-    return { sessionId: childId, restored, sourceSessionId: sessionId };
+    const purgeToken = randomUUID();
+    const timer = setTimeout(() => tickets.delete(purgeToken), PURGE_TTL);
+    timer.unref();
+    tickets.set(purgeToken, { sessionId, childId, lastSeq: request.lastSeq, expires: Date.now() + PURGE_TTL, timer });
+    return { sessionId: childId, restored: applied?.written ?? 0, sourceSessionId: sessionId, purgeToken };
+  }
+
+  async function checkPurge(ticket) {
+    const child = await readInspection(ticket.childId);
+    const source = await readInspection(ticket.sessionId);
+    if (child.id !== ticket.childId || source.id !== ticket.sessionId || Date.now() >= ticket.expires) {
+      throw userError('invalid-purge', '无法确认替换会话或凭证已过期，原会话已保留。');
+    }
+    // The log is append-only and was closed at execute. Any new work,
+    // including a queued prompt or an already completed turn, advances it.
+    checkVersion(source.events, ticket.lastSeq);
   }
 
   /**
@@ -348,24 +391,33 @@ export function apply(ctx) {
    * persistence writer and makes the harness publish `api-session/removed`, so
    * the log can be deleted after the write handle is gone.
    * @param sessionId - session to detach.
+   * @param ticket - required for a source, absent for an abandoned child.
    * @returns true when a live session was detached, false when it was cold.
    * @throws when a live session is still attached afterwards.
    */
-  async function detachSession(sessionId) {
+  async function detachSession(sessionId, ticket) {
     const sessions = ctx.get('sessions');
     const live = sessions?.get?.(sessionId);
     if (live === undefined) return false;
-    // Archive used to stop queued work before hiding the session; keep that
-    // stop without writing an archive entry.
-    try { await ctx.parallel?.('workspace/session-stop', { sessionId }); } catch { /* stop is best effort */ }
-    try { await sessions.flush?.(live); } catch { /* the log is about to be deleted */ }
+    if (ticket) {
+      // Do not stop a source that another window may have resumed. Recheck
+      // after flushing, then compare the live log offset without yielding.
+      await sessions.flush(live);
+      await checkPurge(ticket);
+      if (sessions.get(sessionId) !== live || live.seq !== ticket.lastSeq + 1) {
+        throw userError('stale-preview', '原会话已变化，已保留。');
+      }
+    } else {
+      try { await ctx.parallel?.('workspace/session-stop', { sessionId }); } catch { /* abandoned child */ }
+      try { await sessions.flush?.(live); } catch { /* abandoned child */ }
+    }
     try {
       const entry = sessions.liveEntryFor?.(live);
       if (entry !== undefined) sessions.detachEntered?.(entry);
     } catch (error) {
-      throw new Error(`会话仍在本进程中运行，无法移除：${text(error)}`);
+      throw userError('detach-failed', `会话仍在本进程中运行，无法移除：${text(error)}`);
     }
-    if (sessions.get?.(sessionId) !== undefined) throw new Error('会话仍在本进程中运行，无法移除。');
+    if (sessions.get?.(sessionId) !== undefined) throw userError('detach-failed', '会话仍在本进程中运行，无法移除。');
     return true;
   }
 
@@ -416,23 +468,27 @@ export function apply(ctx) {
    * workspace accounting / projection cache. The normal path never archives, so
    * repeated rewinds cannot fill the archive with copies of one conversation.
    */
-  async function purge(sessionId) {
+  async function purge(sessionId, ticket) {
     const directory = await sessionDirectory(SESSIONS_ROOT, sessionId);
+    if (ticket) await checkPurge(ticket);
     let detachedLive = false;
     if (directory === undefined) {
-      // A log another surface already removed still needs its row cleaned up.
-      try { detachedLive = await detachSession(sessionId); } catch { /* remove the row below */ }
-      await cleanupSession(sessionId, detachedLive);
+      // A missing directory may also mean an unavailable storage root.
+      if (!ticket) {
+        detachedLive = await detachSession(sessionId);
+        await cleanupSession(sessionId, detachedLive);
+      }
       return { removed: false, archivedOnly: false, message: '未找到会话日志目录，未删除任何内容。' };
     }
     if (ctx.get('sessions')?.get?.(sessionId) !== undefined) {
       try {
-        detachedLive = await detachSession(sessionId);
+        detachedLive = await detachSession(sessionId, ticket);
       } catch (error) {
+        if (error?.rewindCode !== 'detach-failed') throw error;
         // Leaving a live session with its log is better than deleting the log
         // out from under it; hide the row with the old archive fallback.
         try {
-          await ctx.workspaceController.archiveSession({ sessionId, stopActivity: true });
+          await ctx.workspaceController.archiveSession({ sessionId, stopActivity: !ticket });
           return { removed: false, archivedOnly: true, message: `${text(error)}，已移出侧边栏` };
         } catch (archiveError) {
           return { removed: false, archivedOnly: false, message: `${text(error)}；${text(archiveError)}` };
@@ -441,6 +497,9 @@ export function apply(ctx) {
     }
     let failure;
     for (let attempt = 0; attempt < 6; attempt += 1) {
+      if (ticket && (ctx.get('sessions')?.get?.(sessionId) !== undefined || Date.now() >= ticket.expires)) {
+        throw userError('invalid-purge', '原会话已重新打开或清理凭证已过期。');
+      }
       try {
         await fsp.rm(directory, { recursive: true, force: true });
         failure = undefined;
@@ -453,7 +512,7 @@ export function apply(ctx) {
     if (failure !== undefined) {
       // Keep the old fallback only when the bytes could not be removed.
       try {
-        await ctx.workspaceController.archiveSession({ sessionId, stopActivity: true });
+        await ctx.workspaceController.archiveSession({ sessionId, stopActivity: !ticket });
         return { removed: false, archivedOnly: true, message: `日志目录无法删除，已移出侧边栏：${text(failure)}` };
       } catch (archiveError) {
         return { removed: false, archivedOnly: false, message: `日志目录无法删除，且未能移出侧边栏：${text(failure)}；${text(archiveError)}` };
@@ -464,18 +523,22 @@ export function apply(ctx) {
   }
 
   async function dispatch(endpoint, payload) {
+    const sessionId = String(payload?.sessionId ?? '');
+    if (!validSessionId(sessionId)) throw userError('invalid-session', '会话标识无效。');
     if (endpoint === 'inspect') {
-      const sessionId = String(payload?.sessionId ?? '');
-      return ordered(sessionId, () => inspect(sessionId, payload));
+      return ordered([sessionId], () => inspect(sessionId, payload));
     }
     if (endpoint === 'execute') {
-      const sessionId = String(payload?.sessionId ?? '');
-      return ordered(sessionId, () => execute(payload));
+      return ordered([sessionId], () => execute(payload));
     }
     if (endpoint === 'purge') {
-      const sessionId = String(payload?.sessionId ?? '');
-      if (!validSessionId(sessionId)) throw userError('invalid-session', '会话标识无效。');
-      return ordered(sessionId, () => purge(sessionId));
+      const ticket = tickets.get(payload.purgeToken);
+      if (!ticket || ticket.sessionId !== sessionId || ticket.childId !== payload.childId || sessionId === ticket.childId) {
+        throw userError('invalid-purge', '清理凭证无效或已过期，原会话已保留。');
+      }
+      tickets.delete(payload.purgeToken);
+      clearTimeout(ticket.timer);
+      return ordered([sessionId, ticket.childId], () => purge(sessionId, ticket));
     }
     throw userError('unknown-endpoint', `未知接口：${endpoint}`);
   }
@@ -519,7 +582,7 @@ export function apply(ctx) {
       return json({ ok: true, value: await dispatch(endpoint, payload) });
     } catch (error) {
       const rewindCode = typeof error?.rewindCode === 'string' ? error.rewindCode : 'unknown';
-      return json({ ok: false, error: { code: 'message-rewind/failed', message: text(error), details: { rewindCode } } });
+      return json({ ok: false, error: { code: 'message-rewind/failed', message: text(error), details: { rewindCode, files: error?.files } } });
     }
   }
 
@@ -535,6 +598,8 @@ export function apply(ctx) {
     }));
     return () => {
       for (const dispose of disposers) dispose();
+      for (const ticket of tickets.values()) clearTimeout(ticket.timer);
+      tickets.clear();
     };
   }
 

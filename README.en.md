@@ -130,6 +130,8 @@ The DSH startup log lists `message-rewind` as active. Refresh the page and your 
 
 Lost or truncated snapshots, queued prompts, and non-Git workspaces are called out in one-line notes inside the popover.
 
+If inspection fails or the conversation changes before confirmation, click **Check again**. This only refreshes the preview. Review the updated files before confirming again. Your draft and checkbox choice are preserved.
+
 ## File rollback: what can and cannot be restored
 
 **Can be restored:** creating, modifying, and deleting text files — including combinations within one turn, such as "create then delete".
@@ -144,15 +146,17 @@ Lost or truncated snapshots, queued prompts, and non-Git workspaces are called o
 | Workspace is not a Git repository and the file was changed by a shell command | Not recorded, so it cannot be restored. Run `git init` in that directory to record everything. |
 | A turn changed more files than the record cap (500 by default) | The record is truncated, so the snapshot counts as incomplete and only messages can be rolled back |
 | Session restarted or released, so earlier snapshots expired | You are told the snapshot is unavailable or the record was truncated; messages-only rollback still works |
-| The file was changed again after being recorded (by you or another tool) | Rollback is **refused** rather than overwriting your later changes |
+| A later edit conflicts with the recorded diff, or the file changes after planning | The plugin refuses to overwrite it and shows its path. If undo also encounters conflicts, it lists the files to check manually. |
 | The conversation has no workspace | Messages-only rollback |
 
-The recorder compares newline-terminated text, so a restored file that had no final newline gains one.
+One plugin instance serializes rollbacks that share file paths. It rechecks content before writing, deleting, or undoing changes, but cannot lock out external editors. Avoid saving files during rollback. Restoring deleted files requires hard-link support. The recorder compares newline-terminated text, so a restored file that had no final newline gains one.
 
 ## FAQ
 
 **Q: Does the sidebar get an extra conversation after a rollback?**
-No — there is always just one conversation, and its title normally carries over. The underlying session ID does change, though: DSH session logs are append-only and have no "delete a middle chunk" API, so the plugin forks a truncated branch, removes the original from the sidebar, and deletes its log directory directly; the normal path writes no archive entry. Repeated edits and rollbacks therefore do not pile up same-titled archive entries. If you referenced that session ID elsewhere, fetch it again. When the first message is rolled back, the replacement is a new conversation that has not been titled yet, so it may show the default title.
+Normally only one remains. DSH logs are append-only, so the plugin creates a truncated replacement and opens it before removing the original. The session ID changes. The title normally carries over, except that rolling back the first message may leave a default title.
+
+If navigation fails, the original log changes, or the cleanup ticket expires, the original is kept. If you see **Rollback complete**, refresh the conversation list to find the replacement instead of rolling back or resending again.
 
 The pin follows the replacement (it moves to the front of the pinned rows); the **manual sort position** is stored in the browser, which the plugin cannot read, so the row lands at the end of its group — drag it back manually.
 

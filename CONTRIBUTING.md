@@ -61,7 +61,7 @@ cordis.patch.yml    bundle patch
 - 日志格式里唯一能「少掉一段历史」的表达是 `surfaceOp: { op: 'replace', start, end }`，但携带该 op 的事件本身会被渲染 —— 只能「替换成另一条消息」，不能「替换成空」。
 - 因此能截断历史的原语只有 `sessionController.fork({ atSeq })`。
 
-所以插件的做法是：fork 出截断后的分支 → 打开它 → 直接删除原会话（先把运行中的原会话摘掉，再删日志目录并清理记账，不写归档），让侧边栏始终只有一条同名对话。代价是底层 SessionId 会变；原记录通常被删除，只有运行中的原会话摘不掉或日志目录删不掉时才会退回归档兜底。
+所以插件的做法是：fork 出截断后的分支 → 打开它 → 验证后清理原会话。底层 SessionId 会变。正常路径不写归档；若导航失败或会话状态无法确认，保留原会话。摘不掉或日志目录删不掉时尝试归档，不强制停止原会话的新任务。
 
 ## 实现要点
 
@@ -70,7 +70,8 @@ cordis.patch.yml    bundle patch
 - 最终做法：在 `/api` 上注册三条精确 Fetch 路由（`ctx.connection.fetch.register({ path: '/api/message-rewind/<endpoint>', methods: ['POST'], requestBody: 'buffered', fetch })`），由 `/api` carrier 负责鉴权并按 `requestBody` 缓冲请求体；处理器拿到的就是 Fetch `Request`，`await request.text()` 后自行解析，不再手读 Node 请求流。客户端用同源 `fetch('/api/message-rewind/<endpoint>')` 调用，响应是 `{ ok, value }` / `{ ok, error }`。这也是 `dsh-client-file-upload`、`dsh-plugin-manager`、`liveshare` 在用的官方注册方式；路由随插件 fiber 卸载自动摘除（0.2.2-rc.5 与 0.2.3-alpha.4 实测），同一路径重复注册会直接抛错。
 - 早期做法（1.6.0 及以前）：`ctx.webServer.register({ kind: 'prefix', path: '/message-rewind' })` 自建路由，手写 `client-request` / `server-response` 信封，鉴权复用 `ctx.connection.admit(request)`，客户端走 `ctx.connection.rpc.call`。1.7.1 起已整体移除，不再保留版本分支。
 - **purge 的删除目标必须自己证明安全**：`sessionId` 先按 `session-<uuid>` 形状校验，再用 `realpath` 把命中目录限定在 sessions root 内（只认 `root/<id>` 与 `root/<slug>/<id>` 两层），绝不把拼接结果直接交给 `fs.rm`。运行中的原会话摘不掉或日志目录删除失败时，退回旧的归档兜底，避免留下“侧边栏里还在、日志已没了”的会话。
-- Host 侧的失败都带 `rewindCode`，客户端按 code 查 zh/en 字典，拿不到词条才回退到 Host 的原文。
+- `inspect` 返回 `lastSeq`，`execute` 必须带回该值。会话或文件冲突时不静默扩大范围；涉及相同文件的操作按路径排队到提交或补偿完成。`execute` 成功后才签发一次性 `purgeToken`，有效期 60 秒，`purge` 同时提交原 `sessionId` 和替换 `childId`。更新这组三个接口时需要一起刷新 Host 和 Client。
+- Host 侧的失败都带 `rewindCode`，客户端按 code 查 zh/en 字典，拿不到词条才回退到 Host 的原文。`details.files` 用于保留需检查的文件路径。
 - UI 侧替换 `conversation.chat.node` 的 `user` 键渲染器（该 slot 的 `replaceRisk` 就是 `shadows-shipped-ui`）：气泡内容仍由官方 `conversation.chat.user.content` 工厂渲染，图标/剪切板兜底是插件自己的 `dmr-` 前缀实现，不再 require `@deepseek-ai/dsh-client-ui-primitives`（官方 practices 明确不要依赖 Client 包）。
 - 编辑/回滚不是居中弹窗，而是锚定在**点击的那个按钮下方**的小窗：`popover-geometry` 区域是纯函数（`placePopover`），下方放不下就翻到上方，左右和箭头都被夹在视口内；`client.test.js` 按 `#region` 标记把这段源码抠出来直接跑，所以改定位逻辑要保留那两行标记。
 - 小窗只在组件挂载时测一次位置：用 `ResizeObserver`、`scroll`（捕获）和 `resize` 跟随，不靠定时器；点窗外、按 Esc 关闭（`loading` 阶段允许取消；写入进行中按 Esc/点窗外不关闭）。`inspect`/`purge` 带 30s 超时；`execute` **不设超时**——Host 一旦开始回滚文件/建分支就无法撤回，客户端超时只会把已成功的写入误报成失败（过期的读响应按 token 丢弃，不会把已关闭的小窗重新拉起来）。

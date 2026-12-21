@@ -81,13 +81,15 @@ globalThis.window = {
 Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: () => Promise.resolve() } }, configurable: true });
 // The Host's `inspect` answer; the dialog tests below change it to exercise the
 // recorded-file and lost-snapshot branches.
-let inspectResult = { files: [], incomplete: false, unfinished: false };
+const preview = { files: [], incomplete: false, unfinished: false, lastSeq: 12 };
+const replacement = { sessionId: 'child-1', restored: 0, sourceSessionId: 'session-1', purgeToken: 'ticket-1' };
+let inspectResult = preview;
 const knownSessions = {};
 // The client posts to `/api/message-rewind/<endpoint>`; `hostCall` stands in
 // for the Host's Fetch route and the fake fetch wraps its reply like one.
 let hostCall = (endpoint, payload) => {
   const value = endpoint === 'execute'
-    ? { sessionId: 'child-1', restored: 0, sourceSessionId: payload.sessionId }
+    ? replacement
     : endpoint === 'purge'
       ? { removed: true, archivedOnly: false }
       : inspectResult;
@@ -293,10 +295,10 @@ const refreshedAt = calls.findIndex((call) => call[0] === 'sessions.refresh');
 assert.ok(refreshedAt !== -1 && refreshedAt < openedAt, 'the fresh child is pulled into the client catalog before it is opened');
 await new Promise((resolve) => setTimeout(resolve, 400));
 const purged = calls.filter((call) => call[0] === 'host.call' && call[2] === 'purge').at(-1);
-assert.deepEqual(purged[3], { sessionId: 'session-1' }, 'the untouched source is retired');
+assert.deepEqual(purged[3], { sessionId: 'session-1', childId: 'child-1', purgeToken: 'ticket-1' }, 'the untouched source is retired with its ticket');
 
 // --- an edit that recorded file changes offers the file-restore tick --------
-inspectResult = { files: ['test.txt', 'src/app.js'], incomplete: false, unfinished: false };
+inspectResult = { ...preview, files: ['test.txt', 'src/app.js'] };
 clickAction(editButton, editAnchor);
 await tick();
 dialog = treeOf();
@@ -327,13 +329,13 @@ scopeButtons.at(-1).props.onClick();
 await tick();
 assert.deepEqual(
   calls.filter((call) => call[0] === 'host.call' && call[2] === 'execute').at(-1)[3],
-  { sessionId: 'session-1', seq: 7, action: 'edit', text: 'hello', rewindFiles: true, clientTimeZone: timeZone },
+  { sessionId: 'session-1', seq: 7, lastSeq: 12, action: 'edit', text: 'hello', rewindFiles: true, clientTimeZone: timeZone },
   'the edited text is resent after the files roll back');
 assert.ok(!renderDialog(), 'the popover closes after rolling back and resending');
 await new Promise((resolve) => setTimeout(resolve, 400));
 
 // --- a lost snapshot leaves exactly one choice, so no control is shown ------
-inspectResult = { files: [], incomplete: true, unfinished: false };
+inspectResult = { ...preview, incomplete: true };
 clickAction(editButton, editAnchor);
 await tick();
 dialog = treeOf();
@@ -343,7 +345,7 @@ const staleButtons = footer().children.filter(Boolean);
 assert.equal(staleButtons.length, 2, 'cancel plus the rollback action');
 staleButtons[0].props.onClick();
 assert.ok(!renderDialog(), 'cancel closes the stale-snapshot popover');
-inspectResult = { files: [], incomplete: false, unfinished: false };
+inspectResult = preview;
 
 // --- rollback flow ----------------------------------------------------------
 const rollbackAnchor = { tagName: 'BUTTON', id: 'rollback-trigger' };
@@ -370,13 +372,13 @@ assert.equal(rollbackButtons.length, 2, 'cancel plus rollback');
 rollbackButtons.at(-1).props.onClick();
 await tick();
 const execute = calls.filter((call) => call[0] === 'host.call' && call[2] === 'execute').at(-1);
-assert.deepEqual(execute[3], { sessionId: 'session-1', seq: 7, action: 'delete', text: '', rewindFiles: false, clientTimeZone: timeZone });
+assert.deepEqual(execute[3], { sessionId: 'session-1', seq: 7, lastSeq: 12, action: 'delete', text: '', rewindFiles: false, clientTimeZone: timeZone });
 await tick();
 assert.deepEqual(calls.filter((call) => call[0] === 'openSession').at(-1), ['openSession', 'child-1']);
 assert.equal(draftCalls.length, 0, 'a rollback leaves the message out of the composer draft');
 
 // --- rollback asks the same question, so it renders the same tick -----------
-inspectResult = { files: ['test.txt'], incomplete: false, unfinished: false };
+inspectResult = { ...preview, files: ['test.txt'] };
 clickAction(rollbackButton, rollbackAnchor);
 await tick();
 dialog = treeOf();
@@ -394,9 +396,9 @@ rollbackActions.at(-1).props.onClick();
 await tick();
 assert.deepEqual(
   calls.filter((call) => call[0] === 'host.call' && call[2] === 'execute').at(-1)[3],
-  { sessionId: 'session-1', seq: 7, action: 'delete', text: '', rewindFiles: false, clientTimeZone: timeZone },
+  { sessionId: 'session-1', seq: 7, lastSeq: 12, action: 'delete', text: '', rewindFiles: false, clientTimeZone: timeZone },
   'an unticked box keeps the files as they are');
-inspectResult = { files: [], incomplete: false, unfinished: false };
+inspectResult = preview;
 
 // let the delayed purge settle before the failure-path test swaps the RPC stub
 await new Promise((resolve) => setTimeout(resolve, 400));
@@ -427,7 +429,7 @@ assert.ok(!renderDialog(), 'cancel closes the failed popover');
 
 // --- a late response cannot resurrect a closed popover ----------------------
 hostCall = () => new Promise((resolve) => {
-  globalThis.setTimeout(() => resolve({ ok: true, value: { files: [], incomplete: false, unfinished: false } }), 20);
+  globalThis.setTimeout(() => resolve({ ok: true, value: preview }), 20);
 });
 clickAction(rollbackButton, rollbackAnchor);
 const loadingDialog = treeOf();
@@ -443,11 +445,11 @@ let finishExecute;
 hostCall = (endpoint, payload) => {
   if (endpoint === 'execute') {
     return new Promise((resolve) => {
-      finishExecute = () => resolve({ ok: true, value: { sessionId: 'child-1', restored: 0, sourceSessionId: payload.sessionId } });
+      finishExecute = () => resolve({ ok: true, value: replacement });
     });
   }
   if (endpoint === 'purge') return Promise.resolve({ ok: true, value: { removed: true, archivedOnly: false } });
-  return Promise.resolve({ ok: true, value: { files: [], incomplete: false, unfinished: false } });
+  return Promise.resolve({ ok: true, value: preview });
 };
 const executeCalls = () => calls.filter((call) => call[0] === 'host.call' && call[2] === 'execute').length;
 clickAction(editButton, editAnchor);
@@ -506,9 +508,9 @@ const commandReason = queryAll(runningCommandTree, (element) => element.props?.i
 assert.equal(commandReason?.children.join(''), 'message-rewind:running', 'the unavailable command action explains itself too');
 
 hostCall = (endpoint, payload) => {
-  if (endpoint === 'execute') return Promise.resolve({ ok: true, value: { sessionId: 'child-1', restored: 0, sourceSessionId: payload.sessionId } });
+  if (endpoint === 'execute') return Promise.resolve({ ok: true, value: replacement });
   if (endpoint === 'purge') return Promise.resolve({ ok: true, value: { removed: true, archivedOnly: false } });
-  return Promise.resolve({ ok: true, value: { files: [], incomplete: false, unfinished: false } });
+  return Promise.resolve({ ok: true, value: preview });
 };
 clickAction(commandButtons[1], { tagName: 'BUTTON', id: 'command-rollback' });
 await tick();
@@ -518,10 +520,75 @@ assert.ok(renderDialog(), 'the command rollback opens its confirmation');
 footer().children.filter(Boolean).at(-1).props.onClick();
 await tick();
 const commandExecute = calls.filter((call) => call[0] === 'host.call' && call[2] === 'execute').at(-1);
-assert.deepEqual(commandExecute[3], { sessionId: 'session-1', commandId: 'cmd-goal-1', action: 'delete', text: '', rewindFiles: false, clientTimeZone: timeZone },
+assert.deepEqual(commandExecute[3], { sessionId: 'session-1', commandId: 'cmd-goal-1', lastSeq: 12, action: 'delete', text: '', rewindFiles: false, clientTimeZone: timeZone },
   'the command cut travels by command id');
 assert.equal(draftCalls.length, 0, 'rolling back a command leaves the command line out of the composer draft');
 await new Promise((resolve) => setTimeout(resolve, 400));
+
+// A retry is read-only. The revised scope always requires a separate click.
+const primary = () => footer().children.at(-1);
+for (const action of [rollbackButton, editButton]) {
+  const steps = [];
+  hostCall = (endpoint) => {
+    steps.push(endpoint);
+    if (steps.length === 1) throw new Error('timeout');
+    if (endpoint === 'inspect') return { ok: true, value: { ...preview, lastSeq: steps.length, files: ['new.txt'] } };
+    return { ok: false, error: { details: { rewindCode: 'stale-preview' } } };
+  };
+  clickAction(action, editAnchor);
+  await tick();
+  if (action === editButton) textarea().props.onChange({ target: { value: 'keep my draft' } });
+  assert.equal(primary().children[0], 'message-rewind:retry');
+  primary().props.onClick();
+  await tick();
+  assert.deepEqual(steps, ['inspect', 'inspect']);
+  restoreTick().props.onChange({ target: { checked: false } });
+  primary().props.onClick();
+  await tick();
+  assert.equal(primary().children[0], 'message-rewind:retry');
+  assert.equal(calls.at(-1)[3].lastSeq, 2);
+  primary().props.onClick();
+  await tick();
+  assert.deepEqual(steps, ['inspect', 'inspect', 'execute', 'inspect']);
+  assert.equal(restoreTick().props.checked, false);
+  if (action === editButton) assert.equal(textarea().props.value, 'keep my draft');
+  footer().children[0].props.onClick();
+}
+
+hostCall = () => ({ ok: false, error: { details: { rewindCode: 'file-restore-failed', files: ['a.txt', 'b.txt'] } } });
+clickAction(rollbackButton, rollbackAnchor);
+await tick();
+assert.equal(queryAll(treeOf(), (item) => item.props?.role === 'alert')[0].children[0], 'message-rewind:error.file-restore-failed\na.txt\nb.txt');
+footer().children[0].props.onClick();
+
+// A committed write never offers a second submit, even when navigation fails.
+const originalOpen = ctx.uiWorkspace.openSession;
+const originalWarn = console.warn;
+try {
+  console.warn = () => {};
+  for (const failure of ['openFailed', 'cleanupFailed']) {
+    const steps = [];
+    ctx.uiWorkspace.openSession = failure === 'openFailed' ? () => { throw new Error('navigation failed'); } : originalOpen;
+    hostCall = (endpoint) => {
+      steps.push(endpoint);
+      if (endpoint === 'purge') return { ok: false, error: { details: { rewindCode: 'stale-preview' } } };
+      return { ok: true, value: endpoint === 'inspect' ? preview : replacement };
+    };
+    clickAction(rollbackButton, rollbackAnchor);
+    await tick();
+    primary().props.onClick();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual(steps, failure === 'openFailed' ? ['inspect', 'execute'] : ['inspect', 'execute', 'purge']);
+    assert.equal(queryAll(treeOf(), (item) => item.props?.role === 'alert')[0].children[0], `message-rewind:${failure}`);
+    assert.equal(footer().children.length, 1);
+    assert.equal(primary().children[0], 'message-rewind:close');
+    primary().props.onClick();
+    assert.equal(renderDialog(), null);
+  }
+} finally {
+  ctx.uiWorkspace.openSession = originalOpen;
+  console.warn = originalWarn;
+}
 
 // --- placement: below the button, flipped when needed, always on screen -----
 const geometry = source.match(/#region popover-geometry([\s\S]*?)#endregion/);
