@@ -34,7 +34,7 @@ Edit or roll back your own messages in [DeepSeek Harness](https://github.com/dee
 | --- | --- |
 | Change a sent message | Click the pencil under your bubble, edit the text, then click **Save and resend**. Everything after that message is truncated and the conversation restarts from your edited text. |
 | Roll back an out-of-line message | Click the rollback icon (the undo arrow) and confirm. The conversation returns to before that message, and every following turn is discarded. |
-| Fix it before resending | A rollback puts that message's text back into the composer below, so you can edit and send it again without retyping. |
+| Fix it before resending | A rollback puts that message's text and images back into the composer below, so you can edit and send it again without retyping. |
 | Restore files too | When rolling back or editing, if that turn recorded file changes and the record is complete, the popover shows a **Restore file changes** checkbox, ticked by default; clear it to roll back the conversation only. |
 | Stay out of a running task | The action is refused while a turn is still running, so it never races the agent's writes. |
 
@@ -123,7 +123,7 @@ The DSH startup log lists `message-rewind` as active. Refresh the page and your 
 ## Usage
 
 1. Click the pencil → a popover opens under the button; change the text and click **Save and resend**.
-2. Click the rollback icon (the undo arrow) → click **Roll back** to return to before that message; every following turn is discarded. The rolled-back message's text is put back into the composer below for editing and resending (text only; attachments do not return).
+2. Click the rollback icon (the undo arrow) → click **Roll back** to return to before that message; every following turn is discarded. The rolled-back message's text and images are put back into the composer below for editing and resending (images use DSH's stored normalized copy; other file attachments do not return yet).
 3. The popover reads the file changes recorded after that message as soon as it opens and keeps them collapsed into one line; when files changed and their record is complete it also shows a **Restore file changes** checkbox, ticked by default:
    - ticked (default) — restore files to their content before that message;
    - cleared — leave files untouched and roll back the conversation only;

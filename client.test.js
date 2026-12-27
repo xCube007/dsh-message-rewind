@@ -56,6 +56,15 @@ const styleTags = [];
 const calls = [];
 const registrations = [];
 const draftCalls = [];
+const imageReadCalls = [];
+const imageDraftCalls = [];
+const addedAttachments = [];
+let nextImageDraft = 0;
+const imageBytes = new TextEncoder();
+let imageReadHandler = (ref) => ({
+  ok: true,
+  value: { attachment: ref, data: imageBytes.encode(`image:${ref.attachmentId}`) },
+});
 const conversation = {
   input: {
     requestDraftInitialization: (binding, options) => {
@@ -63,7 +72,20 @@ const conversation = {
       draftCalls.push([binding.sessionId, options]);
       return 'applied';
     },
+    for: (actx) => ({
+      addAttachments: (ids) => {
+        calls.push(['attachments.add', actx?.sessionId, ids]);
+        addedAttachments.push(...ids);
+        return true;
+      },
+    }),
   },
+  createDrafts: (sessionId, files, uploadImages) => {
+    calls.push(['drafts.create', sessionId, files, uploadImages]);
+    imageDraftCalls.push([sessionId, files, uploadImages]);
+    return files.map(() => ({ id: `draft-image-${++nextImageDraft}` }));
+  },
+  releaseDraftAttachments: (drafts) => { calls.push(['drafts.release', drafts.map((draft) => draft.id)]); },
 };
 globalThis.document = {
   head: { appendChild: (node) => styleTags.push(node) },
@@ -85,6 +107,17 @@ const preview = { files: [], incomplete: false, unfinished: false, lastSeq: 12 }
 const replacement = { sessionId: 'child-1', restored: 0, sourceSessionId: 'session-1', purgeToken: 'ticket-1' };
 let inspectResult = preview;
 const knownSessions = {};
+const makeBinding = (id) => ({
+  sessionId: id,
+  ctx: { sessionId: id },
+  session: {
+    getSnapshot: () => ({ subagent: null }),
+    readAttachment: (ref) => {
+      imageReadCalls.push([id, ref]);
+      return Promise.resolve(imageReadHandler(ref));
+    },
+  },
+});
 // The client posts to `/api/message-rewind/<endpoint>`; `hostCall` stands in
 // for the Host's Fetch route and the fake fetch wraps its reply like one.
 let hostCall = (endpoint, payload) => {
@@ -120,8 +153,12 @@ const ctx = {
   },
   sessions: {
     list: { getSnapshot: () => ({ byId: knownSessions }) },
-    binding: (id) => knownSessions[id] === undefined ? undefined : { sessionId: id },
-    refresh: () => { calls.push(['sessions.refresh']); knownSessions['child-1'] = { sessionId: 'child-1' }; return Promise.resolve(); },
+    binding: (id) => knownSessions[id],
+    refresh: () => {
+      calls.push(['sessions.refresh']);
+      knownSessions['child-1'] ??= makeBinding('child-1');
+      return Promise.resolve();
+    },
   },
   slots: {
     inject: (name, callback) => { callback(); return () => {}; },
@@ -591,6 +628,112 @@ try {
 } finally {
   ctx.uiWorkspace.openSession = originalOpen;
   console.warn = originalWarn;
+}
+
+// --- rollback restores images as real composer draft attachments ------------
+hostCall = (endpoint) => Promise.resolve({
+  ok: true,
+  value: endpoint === 'execute'
+    ? replacement
+    : endpoint === 'purge'
+      ? { removed: true, archivedOnly: false }
+      : preview,
+});
+const imageRefA = {
+  attachmentId: `sha256:${'a'.repeat(64)}`,
+  mediaType: 'image/png', bytes: 13, width: 640, height: 480, name: 'cat.png',
+};
+const imageRefB = {
+  attachmentId: `sha256:${'b'.repeat(64)}`,
+  mediaType: 'image/jpeg', bytes: 15, width: 320, height: 240,
+};
+const waitFor = async (predicate) => {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.fail('condition was not reached');
+};
+const rollbackMessage = async (message) => {
+  const row = renderUser(message);
+  const rollback = row.children[1].children.filter(Boolean).slice(1)[1];
+  clickAction(rollback, rollbackAnchor);
+  await tick();
+  const buttons = queryAll(treeOf(), (element) => element.props?.className === 'dmr-footer').at(-1).children.filter(Boolean);
+  buttons.at(-1).props.onClick();
+  await tick();
+};
+
+const addedBeforeImages = addedAttachments.length;
+const readBeforeImages = imageReadCalls.length;
+await rollbackMessage({
+  seq: 70,
+  time: Date.now(),
+  content: [
+    { type: 'text', text: 'look at these' },
+    { type: 'image', attachment: imageRefA },
+    { type: 'image', attachment: imageRefB },
+  ],
+});
+await waitFor(() => addedAttachments.length === addedBeforeImages + 2);
+await new Promise((resolve) => setTimeout(resolve, 300));
+assert.deepEqual(draftCalls.at(-1), ['child-1', { prompt: 'look at these', whenDraftExists: 'replace' }],
+  'text and images are seeded together');
+assert.deepEqual(imageReadCalls.slice(readBeforeImages).map((call) => call[1]), [imageRefA, imageRefB],
+  'both durable image references are read through the replacement Session');
+const imageDraft = imageDraftCalls.at(-1);
+assert.equal(imageDraft[0], 'child-1');
+assert.equal(imageDraft[2], true, 'an ordinary session stages images through the background upload path');
+assert.equal(imageDraft[1].length, 2);
+assert.ok(imageDraft[1][0] instanceof File, 'the restored image is a real browser File draft');
+assert.equal(imageDraft[1][0].name, 'cat.png');
+assert.equal(imageDraft[1][0].type, 'image/png');
+assert.equal(await imageDraft[1][0].text(), `image:${imageRefA.attachmentId}`, 'the original stored bytes are used');
+assert.equal(imageDraft[1][1].name, 'image.jpg', 'a nameless JPEG gets a usable fallback name');
+assert.equal(imageDraft[1][1].type, 'image/jpeg');
+assert.deepEqual(addedAttachments.slice(addedBeforeImages), ['draft-image-1', 'draft-image-2'],
+  'the staged draft ids enter the composer in attachment order');
+
+// A rollback of an image-only message must not seed an empty text draft.
+const addedBeforeImageOnly = addedAttachments.length;
+const textDraftsBeforeImageOnly = draftCalls.length;
+await rollbackMessage({ seq: 71, time: Date.now(), content: [{ type: 'image', attachment: imageRefB }] });
+await waitFor(() => addedAttachments.length === addedBeforeImageOnly + 1);
+await new Promise((resolve) => setTimeout(resolve, 300));
+assert.equal(draftCalls.length, textDraftsBeforeImageOnly, 'an image-only message seeds no text draft');
+assert.equal(imageDraftCalls.at(-1)[1].length, 1);
+assert.equal(addedAttachments.at(-1), 'draft-image-3');
+
+// One unreadable image is skipped with a warning; the rest still returns and
+// the rollback itself remains complete.
+const originalImageReadHandler = imageReadHandler;
+const originalWarnForImages = console.warn;
+const imageWarnings = [];
+imageReadHandler = (ref) => ref.attachmentId === imageRefB.attachmentId
+  ? { ok: false, error: { message: 'attachment is gone' } }
+  : { ok: true, value: { attachment: ref, data: imageBytes.encode('only-one') } };
+console.warn = (...args) => { imageWarnings.push(args.join(' ')); };
+try {
+  const addedBeforePartial = addedAttachments.length;
+  await rollbackMessage({
+    seq: 72,
+    time: Date.now(),
+    content: [
+      { type: 'text', text: 'partial' },
+      { type: 'image', attachment: imageRefA },
+      { type: 'image', attachment: imageRefB },
+    ],
+  });
+  await waitFor(() => addedAttachments.length === addedBeforePartial + 1);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(imageDraftCalls.at(-1)[1].length, 1, 'only the readable image is restored');
+  assert.equal(imageDraftCalls.at(-1)[1][0].name, 'cat.png');
+  assert.ok(imageWarnings.some((line) => line.includes('could not restore image')), 'the skipped image is reported');
+  assert.equal(renderDialog(), null, 'the rollback still completes');
+} finally {
+  imageReadHandler = originalImageReadHandler;
+  console.warn = originalWarnForImages;
+  await new Promise((resolve) => setTimeout(resolve, 300));
 }
 
 // --- placement: below the button, flipped when needed, always on screen -----
