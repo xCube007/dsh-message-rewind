@@ -408,7 +408,8 @@ export function apply(ctx) {
         throw userError('stale-preview', '原会话已变化，已保留。');
       }
     } else {
-      try { await ctx.parallel?.('workspace/session-stop', { sessionId }); } catch { /* abandoned child */ }
+      // 0.4.0-rc.1 reads sessionIds; older supported hosts still read sessionId.
+      try { await ctx.parallel?.('workspace/session-stop', { sessionId, sessionIds: [sessionId] }); } catch { /* abandoned child */ }
       try { await sessions.flush?.(live); } catch { /* abandoned child */ }
     }
     try {

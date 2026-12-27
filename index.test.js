@@ -463,6 +463,7 @@ await check('a deleted session is reported with a localizable code', async () =>
 await check('a rejected edit retires the branch it created', async () => {
   let live = { id: 'session-child' };
   const detached = [];
+  const stops = [];
   const context = makeContext({
     get: (name) => {
       if (name === 'sessions') {
@@ -481,12 +482,15 @@ await check('a rejected edit retires the branch it created', async () => {
       create: async () => ({ sessionId: 'session-child' }),
       prompt: async () => { throw new Error('prompt rejected'); },
     },
+    parallel: async (event, payload) => { stops.push([event, payload]); },
   });
   apply(context);
   const { envelope } = await rpc('execute', { sessionId: 'session-source', seq: 1, lastSeq: 2, action: 'edit', text: 'edited', rewindFiles: false });
   assert.equal(envelope.result.ok, false);
   assert.match(envelope.result.error.message, /prompt rejected/);
   assert.deepEqual(detached, ['session-child'], 'the rejected branch was retired');
+  assert.deepEqual(stops, [['workspace/session-stop', { sessionId: 'session-child', sessionIds: ['session-child'] }]],
+    'the abandoned branch is stopped for both old and 0.4+ hosts');
 });
 
 // A failed undo must not collapse into the generic `unknown` code: the Client
